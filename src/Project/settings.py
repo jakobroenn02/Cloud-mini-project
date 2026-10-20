@@ -1,3 +1,4 @@
+import os
 """
 Django settings for Project project.
 
@@ -72,14 +73,23 @@ WSGI_APPLICATION = 'Project.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASES = {
-    'default': {
+if os.getenv("DB_ENGINE", "sqlite") == "sqlite":
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+        }
+    }
+else:   
+     DATABASES = {           
+        'default': {
         "ENGINE": "django.db.backends.postgresql",
         "OPTIONS": {
             "service": "postgresql",
             "passfile": ".pgpass",
-        },
+       },
     }
+
 }
 
 
