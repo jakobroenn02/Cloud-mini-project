@@ -41,7 +41,7 @@ The result should be: *Django==6.1.2*
 
 ## 3. Submission Requirements
 
-- [ ] Host the application code in a Git repository (public GitHub or private QMUL ITS Research GitHub).
+- [x] Host the application code in a Git repository (public GitHub or private QMUL ITS Research GitHub).
 - [ ] Record a video demonstrating the application.
 - [ ] Explain what the application does and how it works.
 - [ ] Upload the video to YouTube.
