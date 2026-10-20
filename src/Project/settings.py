@@ -73,6 +73,7 @@ WSGI_APPLICATION = 'Project.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
+# use the local splite database if running locally
 if os.getenv("DB_ENGINE", "sqlite") == "sqlite":
     DATABASES = {
         'default': {
@@ -80,6 +81,7 @@ if os.getenv("DB_ENGINE", "sqlite") == "sqlite":
             'NAME': BASE_DIR / 'db.sqlite3',
         }
     }
+#otherwise postgres for cloud env
 else:   
      DATABASES = {           
         'default': {
