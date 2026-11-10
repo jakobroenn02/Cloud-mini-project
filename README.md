@@ -1,9 +1,21 @@
 # Cloud-mini-project
-This repository contains for source code for Group (?) cloud compute mini project.
+This repository contains for source code for Group 2 cloud compute mini project.
 
 Make sure you install all the dependencies in requirements.txt by running:   *pip3 install -r requirements.txt*
 Check you have the correct version of django by running:                     *python -m django --version*
 The result should be: *Django==6.1.2*
+
+App idea: Disruption alert system.
+App name: Disruption pal.
+
+
+User logs in, and is presented with a dashboard where the user can type in their location and destination. 
+The app will monitor road and public transport routes for disruptions. 
+If a disruption happens on the users route, the user is alerted. 
+
+and maybe serve the user a alternative route if possible
+
+
 
 
 # Cloud Mini-Project Checklist (40 Points)
