@@ -38,6 +38,7 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'cloudProject',
 ]
 
 MIDDLEWARE = [
@@ -140,3 +141,9 @@ MAILERS = {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
 }
+
+# Login / logout redirects
+
+LOGIN_URL = 'login'                # where @login_required sends logged-out users
+LOGIN_REDIRECT_URL = 'dashboard'   # where users go after logging in
+LOGOUT_REDIRECT_URL = 'login'      # where users go after logging out
