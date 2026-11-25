@@ -18,6 +18,284 @@ and maybe serve the user a alternative route if possible
 
 
 
+## Team responsibilities
+
+| Area | Owner |
+|---|---|
+| Core backend: TfL integration, saved journeys, REST API, disruption matching | Can |
+| Accounts: login, signup, authentication | Efe |
+| Dashboard and its integration with the REST API | Mimu |
+| Cloud database: GCP PostgreSQL and database roles | Kiran |
+| Frontend/backend support now; later deployment, HTTPS and scaling | Jakob |
+| Periodic monitoring and alerts | Not assigned yet |
+
+## Running locally
+
+All commands run from the repository root unless stated otherwise. Python 3.12+ and Django 6.1.2 (pinned in `requirements.txt`).
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cd src
+python manage.py migrate
+python manage.py createsuperuser        # or sign up at /cloud/signup/
+python manage.py runserver
+```
+
+Open http://127.0.0.1:8000/ (redirects to `/cloud/dashboard/`). The database defaults to `src/db.sqlite3`; set `DB_ENGINE` to anything other than `sqlite` to use the PostgreSQL settings in `src/Project/settings.py`.
+
+### Environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DJANGO_SECRET_KEY` | insecure dev key | Signs sessions, CSRF tokens **and journey selection tokens**. Every deployed instance must use the same value. |
+| `DB_ENGINE` | `sqlite` | Anything else switches to PostgreSQL (configured by Kiran, the database owner). |
+| `TFL_APP_KEY` | empty | Optional TfL Unified API key, sent as the `app_key` query parameter. Never commit it. |
+| `TFL_BASE_URL` | `https://api.tfl.gov.uk` | TfL API base URL. |
+| `TFL_TIMEOUT_SECONDS` | `8` | Timeout for each outbound TfL request. |
+| `TFL_STATUS_CACHE_SECONDS` | `30` | How long one instance reuses a TfL line-status answer. |
+| `JOURNEY_SELECTION_MAX_AGE_SECONDS` | `3600` | How long a search result can still be saved. |
+
+TfL access: the API answered without a key when tested (25 Nov 2026). The TfL API portal FAQ documents a free "500 Requests per min" product for registered keys; it does not publish an anonymous limit or the over-limit response, so the client handles HTTP 429 and `Retry-After` defensively.
+
+## Core backend: journeys REST API (Can)
+
+### Architecture
+
+```
+browser/dashboard --(session cookie + CSRF)--> Django /cloud/api/...   (our REST API)
+                                                   |
+                         cloudProject/tfl.py  ---- HTTPS ---->  api.tfl.gov.uk (external REST service)
+                                                   |
+                         SavedJourney + JourneyLeg tables (SQLite locally, PostgreSQL in the cloud)
+```
+
+| File | Purpose |
+|---|---|
+| `src/cloudProject/tfl.py` | The only code that calls TfL. Bounded timeouts, no retry loops, 429/`Retry-After` cooldown, `app_key` never logged. |
+| `src/cloudProject/journeys.py` | Turns TfL itineraries into selectable options, signs/validates selection tokens, saves and replaces routes atomically, JSON serialisation. |
+| `src/cloudProject/disruptions.py` | `check_journey_status(journey)`: the route-specific disruption matcher reused by the API and by monitoring. |
+| `src/cloudProject/api_views.py` | JSON endpoints, status codes, authentication and ownership checks. |
+| `src/cloudProject/models.py` | `SavedJourney` (owned by `settings.AUTH_USER_MODEL`) and ordered `JourneyLeg` rows. |
+| `src/cloudProject/tfl_fixtures.py` | Representative TfL payloads (fixtures) for tests and the fixture demo. |
+| `src/cloudProject/management/commands/demo_disruption_fixture.py` | `python manage.py demo_disruption_fixture`: fixture-only demo of the matching rules. |
+| `src/cloudProject/tests/` | 45 automated tests; none needs network access. |
+
+The client-facing REST API (our resources under `/cloud/api/`) is separate from the outbound TfL request. Saved journeys live in the shared database, so any instance behind a load balancer can serve them, and every saved journey has a stable URI `/cloud/api/journeys/{id}/`. Live status is time-sensitive, so it is a separate sub-resource.
+
+### Endpoints
+
+Base URL locally: `http://127.0.0.1:8000`. All bodies are JSON.
+
+| Method & path | Auth | Success | Purpose |
+|---|---|---|---|
+| `GET /cloud/api/health/` | none | 200 | DB check + instance hostname. No TfL call: use it for load balancer health checks and load tests. |
+| `GET /cloud/api/csrf/` | none | 200 | Sets the `csrftoken` cookie and returns `{"csrfToken": ...}`. |
+| `GET /cloud/api/journey-options/?from=…&to=…` | login | 200 options, 300 needs refinement | Live TfL Journey Planner search. Optional `date=YYYYMMDD`, `time=HHMM`, `timeIs=departing\|arriving`. |
+| `GET /cloud/api/journeys/` | login | 200 | List the current user's saved journeys. |
+| `POST /cloud/api/journeys/` | login + CSRF | 201 + `Location` | Save the selected option: `{"selection": "<token>", "name": "optional"}`. |
+| `GET /cloud/api/journeys/{id}/` | login, owner | 200 | Retrieve one journey with legs and its latest stored status. |
+| `PATCH /cloud/api/journeys/{id}/` | login + CSRF, owner | 200 | Rename (`{"name": ...}`) and/or change route (`{"selection": "<new token>"}`, replaces legs atomically). |
+| `DELETE /cloud/api/journeys/{id}/` | login + CSRF, owner | 204, empty body | Delete the journey; its legs are deleted by cascade. |
+| `GET /cloud/api/journeys/{id}/status/` | login, owner | 200 | Live TfL disruption check for this route; also stored as `latest_status`. |
+
+Errors are always JSON: `{"error": {"code": "...", "message": "...", "fields": {...}}}`.
+
+| Status | When |
+|---|---|
+| 400 | Missing/invalid input (`invalid_input`), unknown location (`location_not_found`), bad or expired selection token (`invalid_selection`, `selection_expired`), unsupported field such as `owner`. |
+| 401 | Not logged in (`not_authenticated`). JSON, never an HTML login redirect. |
+| 403 | CSRF check failed (`csrf_failed`). JSON for `/cloud/api/` paths. |
+| 404 | Journey does not exist **or belongs to another user** (`not_found`); TfL found no journey (`no_journey_found`). |
+| 405 | Wrong method; `Allow` header lists the valid ones. |
+| 502 | TfL unreachable, unexpected HTTP status or malformed body. |
+| 503 | TfL rate limit (`Retry-After` passed through), or a status check where no line could be verified. |
+| 504 | TfL timed out. |
+
+### Authentication, ownership and CSRF
+
+* Sessions from Django's auth (`/cloud/login/`, `/cloud/signup/`); passwords are PBKDF2 hashes from `django.contrib.auth`.
+* The owner is always `request.user`. Clients cannot send an owner; an `owner` field is rejected with 400.
+* Every journey query is filtered by `owner=request.user`, so another user's id answers 404 for GET, PATCH, DELETE and status, the same as a non-existent id. No TfL call is made for someone else's journey.
+* Search also requires login, matching the dashboard's rule that logged-out users must sign in before monitoring.
+* POST/PATCH/DELETE need the `X-CSRFToken` header set to the current `csrftoken` cookie. **Django rotates the token at login**, so read the cookie again after logging in.
+
+Browser/dashboard JavaScript:
+
+```js
+function csrf() { return document.cookie.split("; ").find(c => c.startsWith("csrftoken="))?.split("=")[1]; }
+const res = await fetch("/cloud/api/journeys/", {
+  method: "POST",
+  credentials: "same-origin",
+  headers: {"Content-Type": "application/json", "X-CSRFToken": csrf()},
+  body: JSON.stringify({selection: option.selection, name: "Morning commute"}),
+});
+```
+
+### Dashboard flow
+
+1. The user submits `From` (postcode) and `To`. Call `GET /cloud/api/journey-options/?from=E1 4NS&to=SE1 7PB`.
+2. `200` returns `options[]`. `300` means a location is ambiguous: show `from.options[]` / `to.options[]` and search again with the chosen `value` as the new `from`/`to`. `400 location_not_found` means a location was not recognised.
+3. The user picks one option. Its `selection` string identifies that exact option.
+4. `POST /cloud/api/journeys/` with `{"selection": option.selection}` saves exactly that option's legs.
+5. List with `GET /cloud/api/journeys/`. Each item has `latest_status` (stored) and `status_url` (live check).
+6. Rename with `PATCH`, change route with `PATCH {"selection": ...}`, remove with `DELETE`.
+
+How the selection works: each option's `selection` is the normalised option (legs, line ids, stop ids, times) signed with `SECRET_KEY` (`django.core.signing`). The server checks the signature, the user and the age, then stores those legs without searching again, so the client cannot alter them and choosing option 2 saves option 2.
+
+### Example: search (live TfL response, 25 Nov 2026, trimmed)
+
+`GET /cloud/api/journey-options/?from=E1%204NS&to=SE1%207PB&date=20261126&time=0900` → `200`
+
+```json
+{
+  "status": "ok", "provider": "tfl", "fetched_at": "2026-11-25T00:57:56+00:00",
+  "from": "E1 4NS", "to": "SE1 7PB",
+  "options": [{
+    "index": 0,
+    "summary": "District line to Embankment",
+    "duration_minutes": 43,
+    "departure_time": "2026-11-26T09:01:00+00:00", "arrival_time": "2026-11-26T09:44:00+00:00",
+    "origin_name": "E1 4NS", "destination_name": "SE1 7PB",
+    "modes": ["walking", "tube"], "line_ids": ["district"],
+    "legs": [
+      {"order": 0, "mode": "walking", "summary": "Walk to Stepney Green Station", "line_id": "", "...": "..."},
+      {"order": 1, "mode": "tube", "summary": "District line to Embankment", "line_id": "district",
+       "line_name": "District", "direction": "Richmond Underground Station",
+       "departure_stop_id": "940GZZLUSGN", "departure_stop_name": "Stepney Green Underground Station",
+       "arrival_stop_id": "940GZZLUEMB", "arrival_stop_name": "Embankment Underground Station",
+       "stop_ids": ["940GZZLUSGN", "9400ZZLUSGN2", "940GZZLUWPL", "..."], "duration_minutes": 17},
+      {"order": 2, "mode": "walking", "summary": "Walk to SE1 7PB", "...": "..."}
+    ],
+    "selection": ".eJytVNFq4zAQ_BWj13NBckxL_XZp0hRal3BOCbS..."
+  }]
+}
+```
+
+Ambiguous destination (live): `GET …?from=E1%204NS&to=Bank` → `300`
+
+```json
+{"status": "needs_refinement", "message": "Choose one of the suggested locations and search again.",
+ "from": {"query": "E1 4NS", "match_status": "identified", "options": []},
+ "to": {"query": "Bank", "match_status": "list", "options": [
+   {"value": "1000013", "name": "City of London, Bank", "place_type": "StopPoint", "match_quality": 1000}, "..."]}}
+```
+
+### Example: save the selected option (live, trimmed)
+
+```http
+POST /cloud/api/journeys/
+Content-Type: application/json
+X-CSRFToken: <csrftoken cookie>
+
+{"name": "Morning commute", "selection": "<options[0].selection>"}
+```
+
+`201 Created`, `Location: /cloud/api/journeys/3/`
+
+```json
+{"id": 3, "url": "http://127.0.0.1:8765/cloud/api/journeys/3/",
+ "status_url": "http://127.0.0.1:8765/cloud/api/journeys/3/status/",
+ "name": "Morning commute",
+ "origin": {"query": "E1 4NS", "name": "E1 4NS"}, "destination": {"query": "SE1 7PB", "name": "SE1 7PB"},
+ "summary": "District line to Embankment", "duration_minutes": 43,
+ "planned_departure": "2026-11-26T09:01:00+00:00", "planned_arrival": "2026-11-26T09:44:00+00:00",
+ "modes": ["walking", "tube"], "line_ids": ["district"],
+ "legs": [{"order": 1, "mode": "tube", "line_id": "district",
+           "departure_stop": {"id": "940GZZLUSGN", "name": "Stepney Green Underground Station"},
+           "arrival_stop": {"id": "940GZZLUEMB", "name": "Embankment Underground Station"}, "...": "..."}],
+ "latest_status": {"status": "unchecked", "checked_at": null, "detail": null, "note": "..."},
+ "created_at": "2026-11-25T00:58:04+00:00", "updated_at": "2026-11-25T00:58:04+00:00"}
+```
+
+### Example: status check
+
+Live (`GET /cloud/api/journeys/3/status/`, 25 Nov 2026 00:58, trimmed) → `200`
+
+```json
+{"journey_id": 3, "status": "no_relevant_disruption", "is_complete": true,
+ "checked_at": "2026-11-25T00:58:04+00:00", "provider": "tfl",
+ "source": "TfL Unified API /Line/{ids}/Status?detail=true",
+ "lines_checked": ["district"], "lines_unverified": [],
+ "legs": [
+   {"order": 0, "mode": "walking", "result": "not_applicable", "matches": [], "upcoming": [], "ignored": []},
+   {"order": 1, "mode": "tube", "line_id": "district", "result": "no_relevant_disruption",
+    "matches": [], "upcoming": [], "ignored": []}],
+ "roads": {"checked": false, "reason": "TfL Journey Planner legs do not include TfL road identifiers, ..."},
+ "retry_after": null}
+```
+
+FIXTURE example (from `tfl_fixtures.JUBILEE_SEGMENT_DISRUPTION`, not live), leg entry for a Jubilee leg Canary Wharf → Waterloo:
+
+```json
+{"order": 1, "mode": "tube", "line_id": "jubilee", "result": "disrupted",
+ "matches": [{"key": "0082fdb2aff7f144", "line_id": "jubilee", "severity": 3, "severity_description": "Part Suspended",
+   "category": "RealTime",
+   "reason": "Jubilee Line: No service between Canada Water and Waterloo due to a signal failure at London Bridge.",
+   "scope": "segment", "confirmed": true,
+   "matched_stops": ["Canada Water Underground Station", "Bermondsey Underground Station",
+                     "London Bridge Underground Station", "Southwark Underground Station"],
+   "validity_periods": [{"from": "2026-11-25T06:00:00Z", "to": "2026-11-26T01:29:00Z", "is_now": true}]}],
+ "upcoming": [], "ignored": []}
+```
+
+### Disruption matching rules
+
+`check_journey_status(journey, client=None, save=True)` in `disruptions.py`:
+
+1. Collect the distinct TfL line ids of the saved legs. Walking/cycling legs are `not_applicable`; any other leg without a line id is `unknown` (`missing_identifier`).
+2. One request, `/Line/{ids}/Status?detail=true`, covers every line (cached per instance for `TFL_STATUS_CACHE_SECONDS`). If TfL rejects the batch with 404, lines are checked one by one so the others still get a result.
+3. For each non-good status (good = severity 10, 18, 19) of a leg's line:
+   * not valid now → `upcoming` (shown, does not change the result);
+   * `affectedStops` overlap the leg's stops → `segment` (confirmed); no overlap → `elsewhere_on_line` (ignored);
+   * `affectedRoutes` overlap with partial sections → `segment`; whole routes and a closure/suspension → `whole_line` (confirmed); whole routes and delays → `line` advisory; no overlap → ignored;
+   * no location detail: Closed/Suspended/Not Running/Service Closed → `whole_line`; otherwise `line` advisory.
+4. Overall `status`: `disrupted` (any confirmed) > `advisory` (line-level only) > `unknown` (some leg not verifiable) > `no_relevant_disruption`. `is_complete` is false whenever a leg could not be checked; timeouts, 429 and malformed answers never become "good service".
+
+Disruptions on lines the journey does not use are never requested. A Central line suspension therefore cannot affect a Jubilee-only route. Each match has a stable `key` (hash of line, severity, category and reason) so monitoring can recognise the same continuing disruption across checks.
+
+Limitations: the status describes the network **now**, not at the journey's planned departure time. Road disruptions are not matched because Journey Planner legs carry no TfL road ids (the result says `"roads": {"checked": false}`). Stop matching compares TfL NaPTAN ids; bus disruptions usually have no stop detail and appear as line-level advisories. No alternative route is suggested yet. The only storage is the latest status snapshot (`latest_status`); there is no alert history table.
+
+### Tests and checks
+
+```bash
+cd src
+python manage.py check
+python manage.py makemigrations --check --dry-run
+python manage.py test cloudProject
+python manage.py demo_disruption_fixture      # FIXTURE demo of the matching rules, DB unchanged
+```
+
+The tests use TfL fixtures (`tfl_fixtures.py`) and mocked HTTP, so they pass without network access. They cover search/refinement/invalid input, selection of the second option, CRUD status codes, persistence across sessions, two-user isolation, CSRF, matching outcomes, walking legs, empty responses, timeouts, 429s and the existing page URLs.
+
+### Curl smoke test (live TfL)
+
+```bash
+B=http://127.0.0.1:8000; JAR=$(mktemp)
+curl -s -c $JAR -b $JAR $B/cloud/api/csrf/ > /dev/null
+curl -s -c $JAR -b $JAR -o /dev/null -w "%{http_code}\n" \
+  --data-urlencode "username=YOUR_USER" --data-urlencode "password=YOUR_PASSWORD" \
+  --data-urlencode "csrfmiddlewaretoken=$(grep csrftoken $JAR | awk '{print $7}')" $B/cloud/login/
+curl -s -b $JAR "$B/cloud/api/journey-options/?from=E1%204NS&to=SE1%207PB"
+```
+
+After login, send `-H "X-CSRFToken: $(grep csrftoken $JAR | awk '{print $7}')"` with POST/PATCH/DELETE.
+
+### Database notes
+
+Tables `cloudProject_savedjourney` (FK `owner_id` → `auth_user`, `ON DELETE CASCADE`) and `cloudProject_journeyleg` (FK `journey_id`, unique `(journey_id, order)`). Migrations `0001_initial` (the earlier `user` model) and `0002_savedjourney_journeyleg`. The web app role needs SELECT/INSERT/UPDATE/DELETE on both tables plus `auth_*`, `django_session` and `django_content_type`; a status check UPDATEs `last_status`, `last_checked_at` and `last_status_detail`. A read-only role needs only SELECT, which is enough for listing and retrieving.
+
+
+### Handoffs from the core backend
+
+* **Accounts (Efe):** journeys reference `settings.AUTH_USER_MODEL` and use Django sessions. `login.html` and `signup.html` are still empty, so the browser forms render blank (POSTs to them already work). The missing `from django.contrib.auth import login` in `views.signup` was added, because successful signups crashed with a NameError. Django rotates `csrftoken` at login, so clients must re-read the cookie. The unused plaintext `user` model in `models.py` can probably be removed.
+* **Dashboard and API integration (Mimu):** call `GET /cloud/api/journey-options/?from=&to=`. On 300, show `to.options[].name` / `from.options[].name` and search again with the chosen `value`. Save with `POST /cloud/api/journeys/` and body `{"name": ..., "selection": option.selection}` plus the `X-CSRFToken` header. Show `status` as: `no_relevant_disruption` green, `advisory` amber ("line-level, may not affect your section"), `disrupted` red with `reason` and `matched_stops`, `unknown` grey ("could not verify"). Never show `unknown` as good service.
+* **Cloud database (Kiran):** run `python manage.py migrate` against Cloud SQL (migrations `0001`, `0002`). Role privileges are listed under *Database notes* above. A read-only role with SELECT is enough to demonstrate listing and retrieving journeys.
+* **Deployment, HTTPS and scaling (Jakob, later):** every instance needs the same `DJANGO_SECRET_KEY`; `TFL_APP_KEY` is optional; instances need outbound HTTPS to `api.tfl.gov.uk`. Load-test `/cloud/api/health/` (database only; it returns the serving `instance` hostname as load-balancing evidence) or an authenticated `GET /cloud/api/journeys/`. Do not load-test `journey-options` or `status`, which call TfL. `DEBUG` and `ALLOWED_HOSTS` still need production values.
+* **Periodic monitoring and alerts (owner not assigned yet):** reuse `check_journey_status(journey, client=None, save=True)` from `disruptions.py`. Each match has a stable `key` to de-duplicate a continuing disruption, and `checked_at` gives the time of the check. `latest_status` is a snapshot only; there is no alert history table. Roads are not matched (`roads.checked` is `false`). Status reflects TfL *now*, not the planned departure time.
+
+
 # Cloud Mini-Project Checklist (40 Points)
 
 ## 1. Core Requirements (18 Points)

@@ -1,3 +1,15 @@
 from django.contrib import admin
 
-# Register your models here.
+from .models import JourneyLeg, SavedJourney
+
+
+class JourneyLegInline(admin.TabularInline):
+    model = JourneyLeg
+    extra = 0
+
+
+@admin.register(SavedJourney)
+class SavedJourneyAdmin(admin.ModelAdmin):
+    list_display = ("id", "name", "owner", "summary", "last_status", "last_checked_at", "created_at")
+    list_filter = ("last_status",)
+    inlines = [JourneyLegInline]
