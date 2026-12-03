@@ -36,53 +36,113 @@
       {% endif %}
       <p class="muted">Tell us where you're going and we'll watch the route for you.</p>
 
-      {# Sends ?origin=...&destination=... to the dashboard view, which asks logged-out users to log in first. #}
-      <form class="card route-box" method="get" action="{% url 'dashboard' %}">
+      <form class="card route-box" id="route-form" novalidate>
         <div class="field">
           <label for="origin">From</label>
           <div class="input-icon">
             <span class="dot dot-start"></span>
-            <input type="text" id="origin" name="origin" value="{{ origin }}"
-                   {% if submitted and not origin %}class="input-error"{% endif %}
-                   placeholder="Postcode">
+            <input type="text" id="origin" name="origin" placeholder="Postcode or station" autocomplete="off">
           </div>
         </div>
         <div class="field">
           <label for="destination">To</label>
           <div class="input-icon">
             <span class="dot dot-end"></span>
-            <input type="text" id="destination" name="destination" value="{{ destination }}"
-                   {% if submitted and not destination %}class="input-error"{% endif %}
-                   placeholder="Where are you going?">
+            <input type="text" id="destination" name="destination" placeholder="Where are you going?" autocomplete="off">
           </div>
         </div>
         <div class="btn-wrap">
-          {# Error bubble: pops up above the button if a box is left empty #}
-          {% if error %}
-            <div class="route-error" role="alert">{{ error }}</div>
-          {% endif %}
-          <button type="submit" class="btn btn-primary btn-lg">Monitor route</button>
+          {# The error bubble is added here by showError() #}
+          <button type="submit" class="btn btn-primary btn-lg" id="search-btn">Find routes</button>
         </div>
       </form>
+      
       {% if not user.is_authenticated %}
         <p class="muted small login-note">You'll need to <a href="{% url 'login' %}">log in</a> or <a href="{% url 'signup' %}">sign up</a> to monitor a route.</p>
       {% endif %}
     </section>
+    
+    {% if user.is_authenticated %}
+      <section class="panel" id="suggestions-panel" hidden>
+        <h2>Did you mean...?</h2>
+        <div id="suggestions"></div>
+      </section>
+
+    {% endif %}
   </main>
 
-  {# Fade out the error message after 3 seconds #}
-  <script>
-    const routeError = document.querySelector(".route-error");
-    if (routeError) {
-      // Remove ?origin=...&destination=... from the address bar,
-      // so refreshing the page doesn't show the error again
-      history.replaceState(null, "", window.location.pathname);
+  {% csrf_token %}
 
+  <script>
+    /* Dashboard: handles the route form in the browser instead of reloading the page. */
+    const IS_LOGGED_IN = "{{ user.is_authenticated|yesno:'true,false' }}" === "true";
+
+    const form = document.getElementById("route-form");
+    const originInput = document.getElementById("origin");
+    const destInput = document.getElementById("destination");
+    const searchBtn = document.getElementById("search-btn");
+
+        // API addresses (from the backend's urls.py)
+    const API = {
+      options:  "/cloud/api/journey-options/",
+      journeys: "/cloud/api/journeys/",
+    };
+    const csrftoken = document.querySelector("[name=csrfmiddlewaretoken]").value;
+
+    // One wrapper for every API call: adds the CSRF header and reads the JSON.
+    // Returns { status, data } and never throws, so callers just check status.
+    async function api(url, options = {}) {
+      try {
+        const res = await fetch(url, {
+          ...options,
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", "X-CSRFToken": csrftoken, ...options.headers },
+        });
+        const data = res.status === 204 ? null : await res.json().catch(() => null);
+        return { status: res.status, data };
+      } catch (err) {
+        return { status: 0, data: null }; // server unreachable
+      }
+    }
+
+    // Shows the red bubble above the button, then fades it out after 3 seconds.
+    function showError(message) {
+      document.querySelector(".route-error")?.remove();
+      const bubble = document.createElement("div");
+      bubble.className = "route-error";
+      bubble.setAttribute("role", "alert");
+      bubble.textContent = message;
+      searchBtn.before(bubble);
       setTimeout(() => {
-        routeError.classList.add("fade-out");
-        setTimeout(() => routeError.remove(), 500);
+        bubble.classList.add("fade-out");
+        setTimeout(() => bubble.remove(), 500);
       }, 3000);
     }
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault(); // stop the page from reloading
+      search();
+    });
+
+    async function search() {
+      const from = originInput.value.trim();
+      const to = destInput.value.trim();
+
+      // Red outline on any empty box
+      originInput.classList.toggle("input-error", !from);
+      destInput.classList.toggle("input-error", !to);
+      if (!from || !to) return showError("Please fill in both boxes.");
+
+      if (!IS_LOGGED_IN) return showError("Please log in or sign up to monitor a route.");
+
+      const url = `${API.options}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+      const { status, data } = await api(url);
+      console.log("Search response:", status, data); // step 3 shows this on the page
+    }
+
+    // Remove the red outline as soon as the user types
+    [originInput, destInput].forEach((input) =>
+      input.addEventListener("input", () => input.classList.remove("input-error")));
   </script>
 </body>
 </html>
