@@ -68,6 +68,11 @@
         <div id="suggestions"></div>
       </section>
 
+      <section class="panel" id="options-panel" hidden>
+        <h2>Pick a route to monitor</h2>
+        <div class="list" id="options"></div>
+      </section>
+
     {% endif %}
   </main>
 
@@ -119,6 +124,58 @@
       }, 3000);
     }
 
+    function formatTime(iso) {
+      return new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    }
+
+    // Hide both result panels before a new search
+    function hidePanels() {
+      document.getElementById("suggestions-panel").hidden = true;
+      document.getElementById("options-panel").hidden = true;
+    }
+
+    function showRouteOptions(options) {
+      const list = document.getElementById("options");
+      list.replaceChildren(); // clear old options
+      if (!options.length) return showError("No routes found.");
+
+      for (const option of options) {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "card option";
+
+        const main = document.createElement("div");
+
+        const title = document.createElement("div");
+        title.className = "option-title";
+        title.textContent = option.summary;
+
+        const times = document.createElement("div");
+        times.className = "muted small";
+        times.textContent = `${formatTime(option.departure_time)} → ${formatTime(option.arrival_time)}`;
+
+        const chips = document.createElement("div");
+        chips.className = "chips";
+        for (const leg of option.legs) {
+          if (!leg.line_name) continue;
+          const chip = document.createElement("span");
+          chip.className = "chip";
+          chip.textContent = leg.line_name;
+          chips.append(chip);
+        }
+
+        const duration = document.createElement("div");
+        duration.className = "option-duration";
+        duration.textContent = `${option.duration_minutes} min`;
+
+        main.append(title, times, chips);
+        card.append(main, duration);
+        card.addEventListener("click", () => console.log("Selected:", option.selection)); // step 5 saves it
+        list.append(card);
+      }
+      document.getElementById("options-panel").hidden = false;
+    }
+
     form.addEventListener("submit", (event) => {
       event.preventDefault(); // stop the page from reloading
       search();
@@ -135,9 +192,19 @@
 
       if (!IS_LOGGED_IN) return showError("Please log in or sign up to monitor a route.");
 
+      hidePanels();
+      searchBtn.disabled = true;
+      searchBtn.textContent = "Searching…";
+
       const url = `${API.options}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
       const { status, data } = await api(url);
-      console.log("Search response:", status, data); // step 3 shows this on the page
+
+      searchBtn.disabled = false;
+      searchBtn.textContent = "Find routes";
+
+      if (status === 200) return showRouteOptions(data.options);
+      if (status === 300) return console.log("Needs a choice:", data); // step 4 shows these
+      showError(data?.message || data?.detail || `Search failed (error ${status}).`);
     }
 
     // Remove the red outline as soon as the user types
