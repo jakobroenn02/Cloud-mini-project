@@ -176,6 +176,75 @@
       document.getElementById("options-panel").hidden = false;
     }
 
+        // 300: TfL wasn't sure which place was meant, so show its suggestions.
+    function showSuggestions(data) {
+      const box = document.getElementById("suggestions");
+      box.replaceChildren(); // clear old suggestions
+
+      const fromGroup = suggestionGroup(data.from, originInput);
+      const toGroup = suggestionGroup(data.to, destInput);
+      if (fromGroup) box.append(fromGroup);
+      if (toGroup) box.append(toGroup);
+
+      if (!fromGroup && !toGroup) return showError(data.message || "We couldn't find those places. Try a postcode.");
+      document.getElementById("suggestions-panel").hidden = false;
+    }
+
+    // turn names in UPPERCASE into lowercase.
+    function tidyName(text) {
+      if (text !== text.toUpperCase()) return text;
+      return text.toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
+    }
+
+    function suggestionGroup(side, input) {
+      const places = side?.options || [];
+      if (!places.length) return null;
+
+      const group = document.createElement("div");
+      group.className = "suggestion-group";
+
+      const heading = document.createElement("p");
+      heading.className = "muted small";
+      heading.textContent = `"${side.query}" could mean:`;
+
+      const list = document.createElement("div");
+      list.className = "suggestion-list";
+
+      for (const place of places) {
+        // TfL names look like "City of London, Bank": the area, then the place
+        const commaAt = place.name.indexOf(", ");
+        const area = commaAt === -1 ? "" : place.name.slice(0, commaAt);
+        const placeName = tidyName(commaAt === -1 ? place.name : place.name.slice(commaAt + 2));
+
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "suggestion";
+
+        const nameEl = document.createElement("span");
+        nameEl.className = "suggestion-name";
+        nameEl.textContent = placeName;
+
+        const areaEl = document.createElement("span");
+        areaEl.className = "suggestion-area";
+        areaEl.textContent = area.replace("London Borough of ", "");
+
+        const typeEl = document.createElement("span");
+        typeEl.className = "suggestion-type";
+        typeEl.textContent = place.place_type === "StopPoint" ? "Stop" : "Place";
+
+        button.append(nameEl, areaEl, typeEl);
+        button.addEventListener("click", () => {
+          input.value = area ? `${area}, ${placeName}` : placeName; // full name, e.g. "City of London, Bank" 
+          input.dataset.value = place.value; // what TfL needs (a stop ID or coordinates)
+          search();                          // search again with the chosen place
+        });
+        list.append(button);
+      }
+
+      group.append(heading, list);
+      return group;
+    }
+
     form.addEventListener("submit", (event) => {
       event.preventDefault(); // stop the page from reloading
       search();
@@ -196,20 +265,26 @@
       searchBtn.disabled = true;
       searchBtn.textContent = "Searching…";
 
-      const url = `${API.options}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+      // If the user picked a suggestion, send its exact ID/coordinates instead of the typed text
+      const fromValue = originInput.dataset.value || from;
+      const toValue = destInput.dataset.value || to;
+      const url = `${API.options}?from=${encodeURIComponent(fromValue)}&to=${encodeURIComponent(toValue)}`;
       const { status, data } = await api(url);
 
       searchBtn.disabled = false;
       searchBtn.textContent = "Find routes";
 
       if (status === 200) return showRouteOptions(data.options);
-      if (status === 300) return console.log("Needs a choice:", data); // step 4 shows these
+      if (status === 300) return showSuggestions(data);
       showError(data?.message || data?.detail || `Search failed (error ${status}).`);
     }
 
-    // Remove the red outline as soon as the user types
+    // When the user types, remove the red outline and forget any suggestion they picked earlier
     [originInput, destInput].forEach((input) =>
-      input.addEventListener("input", () => input.classList.remove("input-error")));
+      input.addEventListener("input", () => {
+        input.classList.remove("input-error");
+        delete input.dataset.value;
+      }));
   </script>
 </body>
 </html>
