@@ -33,7 +33,8 @@ from .journeys import (
     replace_route,
     serialize_journey,
 )
-from .models import SavedJourney
+from .models import Alert, SavedJourney
+from .monitoring import check_journey_and_alert, serialize_alert
 
 MAX_LOCATION_LENGTH = 100
 MAX_NAME_LENGTH = 100
@@ -298,3 +299,26 @@ def journey_status(request, journey_id):
             resp["Retry-After"] = str(result["retry_after"])
         return resp
     return JsonResponse(result)
+
+
+# ---------------------------------------------------------------- alerts ---
+@api_view(["GET"])
+def alerts_list(request):
+    """GET /cloud/api/alerts/ - the logged-in user's alerts, newest first."""
+    alerts = Alert.objects.filter(journey__owner=request.user).select_related("journey")
+    items = [serialize_alert(a) for a in alerts]
+    return JsonResponse({"count": len(items), "results": items})
+
+
+@api_view(["POST"])
+def alerts_check(request):
+    """POST /cloud/api/alerts/check/ - check my journeys now ("check my journeys" button).
+
+    Returns only the alerts that are new from this check.
+    """
+    client = tfl.get_client()
+    new_alerts = []
+    for journey in SavedJourney.objects.filter(owner=request.user):
+        new_alerts += check_journey_and_alert(journey, client=client)
+    items = [serialize_alert(a) for a in new_alerts]
+    return JsonResponse({"count": len(items), "new_alerts": items})

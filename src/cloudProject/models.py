@@ -2,17 +2,8 @@ from django.conf import settings
 from django.db import models
 
 
-# Create your models here.
-# NOTE (Can): this model was added earlier by a teammate. It is not wired up as
-# AUTH_USER_MODEL and stores `password` as a plain CharField, so the
-# application uses django.contrib.auth's User (hashed passwords) instead.
-# Saved journeys reference settings.AUTH_USER_MODEL, not this class.
-class user(models.Model):
-    username = models.CharField(max_length=100, unique=True)
-    email = models.EmailField(max_length=100)
-    password = models.CharField(max_length=100)
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
+# Users are Django's built-in User model (django.contrib.auth), which stores
+# passwords as salted hashes. Journeys refer to it via settings.AUTH_USER_MODEL.
 
 
 class SavedJourney(models.Model):
@@ -94,3 +85,29 @@ class JourneyLeg(models.Model):
 
     def __str__(self):
         return f"{self.order}: {self.summary}"
+
+
+class Alert(models.Model):
+    """A disruption on a saved journey that the user has been told about.
+
+    There is at most one alert per journey and disruption (the `key` from
+    disruptions.disruption_key), so a disruption that lasts for hours is only
+    reported once, however often the journey is checked.
+    """
+
+    journey = models.ForeignKey(SavedJourney, on_delete=models.CASCADE, related_name="alerts")
+    key = models.CharField(max_length=16)  # same id every time TfL reports this disruption
+    line_id = models.CharField(max_length=60)
+    severity = models.CharField(max_length=100, blank=True)  # e.g. "Part Suspended"
+    reason = models.TextField(blank=True)  # TfL's explanation
+    confirmed = models.BooleanField(default=False)  # True = affects your stops (red), False = line-wide warning (amber)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["journey", "key"], name="one_alert_per_disruption")
+        ]
+
+    def __str__(self):
+        return f"{self.line_id}: {self.severity} ({self.journey.name})"
