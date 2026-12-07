@@ -74,6 +74,12 @@
         <div class="list" id="options"></div>
       </section>
 
+      <section class="panel" id="journeys-panel">
+        <h2>My journeys</h2>
+        <p class="muted" id="journeys-empty" hidden>No saved journeys yet. Search above to add one.</p>
+        <div class="list" id="journeys"></div>
+      </section>
+
     {% endif %}
   </main>
 
@@ -194,12 +200,82 @@
 
       if (status !== 201) return showError(data?.error?.message || `Couldn't save this route (error ${status}).`);
 
-      console.log("Saved journey:", data); // adds it to "My journeys"
+      if (data?.id) addJourney(data, true);
+      else loadJourneys();
       hidePanels();
       form.reset();
       delete originInput.dataset.value;
       delete destInput.dataset.value;
       showNotice("Journey saved. We'll watch it for you.");
+    }
+
+        // "Bank Underground Station" → "Bank" (keeps the card short)
+    function shortStop(name) {
+      return name.replace(/ (Underground|Rail|DLR) Station$/, "");
+    }
+
+    // Builds one card for a saved journey
+    function journeyCard(journey) {
+      const card = document.createElement("div");
+      card.className = "card journey";
+      card.dataset.id = journey.id;
+
+      const main = document.createElement("div");
+      main.className = "journey-main";
+
+      const name = document.createElement("div");
+      name.className = "journey-name";
+      name.textContent = journey.name;
+
+      const route = document.createElement("div");
+      route.className = "muted small";
+      route.textContent = `${shortStop(journey.origin.name)} → ${shortStop(journey.destination.name)}`;
+
+      const chips = document.createElement("div");
+      chips.className = "chips";
+      for (const leg of journey.legs) {
+        if (!leg.line_name) continue;
+        const chip = document.createElement("span");
+        chip.className = "chip";
+        chip.textContent = leg.mode === "bus" ? `${leg.line_name} bus` : leg.line_name;
+        chips.append(chip);
+      }
+
+      main.append(name, route, chips);
+      const side = document.createElement("div");
+      side.className = "journey-side";
+      const duration = document.createElement("span");
+      duration.className = "muted";
+      duration.textContent = `${journey.duration_minutes} min`;
+      side.append(duration);
+
+      card.append(main, side);
+      return card;
+    }
+
+    // Adds a journey card to the list (newly saved ones go at the top)
+    function addJourney(journey, atTop = false) {
+      const list = document.getElementById("journeys");
+      const card = journeyCard(journey);
+      atTop ? list.prepend(card) : list.append(card);
+      updateJourneysEmpty();
+    }
+
+    // Shows "No saved journeys yet" when the list is empty
+    function updateJourneysEmpty() {
+      const isEmpty = document.getElementById("journeys").children.length === 0;
+      document.getElementById("journeys-empty").hidden = !isEmpty;
+    }
+
+    // Loads the user's saved journeys when the page opens
+    async function loadJourneys() {
+      const { status, data } = await api(API.journeys);
+      if (status !== 200) return showError(data?.error?.message || `Couldn't load your journeys (error ${status}).`);
+
+      const list = document.getElementById("journeys");
+      list.replaceChildren();
+      for (const journey of data.results) addJourney(journey);
+      updateJourneysEmpty();
     }
 
         // 300: TfL wasn't sure which place was meant, so show its suggestions.
@@ -311,6 +387,8 @@
         input.classList.remove("input-error");
         delete input.dataset.value;
       }));
+      
+      if (IS_LOGGED_IN) loadJourneys();
   </script>
 </body>
 </html>
