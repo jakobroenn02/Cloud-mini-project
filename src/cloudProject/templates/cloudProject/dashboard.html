@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dashboard · Disruption Pal</title>
   <link rel="stylesheet" href="{% static 'cloudProject/style.css' %}">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23c2410c'/%3E%3Ctext x='16' y='24' font-size='22' font-weight='700' font-family='Arial' fill='white' text-anchor='middle'%3E!%3C/text%3E%3C/svg%3E">
 </head>
 <body>
   {# ---------- Top bar ---------- #}
@@ -170,10 +171,35 @@
 
         main.append(title, times, chips);
         card.append(main, duration);
-        card.addEventListener("click", () => console.log("Selected:", option.selection)); // step 5 saves it
+                card.addEventListener("click", () => saveJourney(option, card));
         list.append(card);
       }
       document.getElementById("options-panel").hidden = false;
+    }
+
+        // Green bubble for good news
+    function showNotice(message) {
+      showError(message);
+      document.querySelector(".route-error").classList.add("route-ok");
+    }
+
+    // Click a route card and it will save that exact route as a journey
+    async function saveJourney(option, card) {
+      card.disabled = true; // stop a double click saving it twice
+      const { status, data } = await api(API.journeys, {
+        method: "POST",
+        body: JSON.stringify({ selection: option.selection }),
+      });
+      card.disabled = false;
+
+      if (status !== 201) return showError(data?.error?.message || `Couldn't save this route (error ${status}).`);
+
+      console.log("Saved journey:", data); // adds it to "My journeys"
+      hidePanels();
+      form.reset();
+      delete originInput.dataset.value;
+      delete destInput.dataset.value;
+      showNotice("Journey saved. We'll watch it for you.");
     }
 
         // 300: TfL wasn't sure which place was meant, so show its suggestions.
@@ -258,7 +284,7 @@
       originInput.classList.toggle("input-error", !from);
       destInput.classList.toggle("input-error", !to);
       if (!from || !to) return showError("Please fill in both boxes.");
-
+      if (from.length < 3 || to.length < 3) return showError("Please type at least 3 characters.");
       if (!IS_LOGGED_IN) return showError("Please log in or sign up to monitor a route.");
 
       hidePanels();

@@ -245,3 +245,6 @@ input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px
 .suggestion-area { font-size: .85rem; opacity: .7; }
 .suggestion-type { position: absolute; top: .55rem; right: .7rem; font-size: .7rem;
                    text-transform: uppercase; letter-spacing: .04em; opacity: .6; }
+
+/* Green version of the bubble, for success messages */
+.route-error.route-ok { background: #1f8a4c; }
