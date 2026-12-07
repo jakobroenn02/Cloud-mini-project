@@ -21,7 +21,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-3gva(d7hw9)mkpu044sa7o8ua07m7th5v#u9o5$#(^f2!-nte$'
+# Read from the environment in deployment. All instances behind a load balancer
+# must share the same value (sessions and journey selection tokens are signed with it).
+SECRET_KEY = os.getenv('DJANGO_SECRET_KEY') or 'django-insecure-3gva(d7hw9)mkpu044sa7o8ua07m7th5v#u9o5$#(^f2!-nte$'
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
@@ -38,6 +40,7 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'cloudProject',
 ]
 
 MIDDLEWARE = [
@@ -140,3 +143,25 @@ MAILERS = {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
 }
+
+# Login / logout redirects
+
+LOGIN_URL = 'login'                # where @login_required sends logged-out users
+LOGIN_REDIRECT_URL = 'dashboard'   # where users go after logging in
+LOGOUT_REDIRECT_URL = 'login'      # where users go after logging out
+
+
+# TfL Unified API (Can - core backend)
+# TFL_APP_KEY is optional: TfL answers without a key, but a free registered key
+# gives a documented 500 requests/minute. Never commit the key; set it in the env.
+TFL_BASE_URL = os.getenv('TFL_BASE_URL', 'https://api.tfl.gov.uk')
+TFL_APP_KEY = os.getenv('TFL_APP_KEY', '')
+TFL_TIMEOUT_SECONDS = float(os.getenv('TFL_TIMEOUT_SECONDS', '8'))
+# Line status responses are reused for this many seconds per instance, so many
+# status checks of the same lines do not each call TfL.
+TFL_STATUS_CACHE_SECONDS = int(os.getenv('TFL_STATUS_CACHE_SECONDS', '30'))
+# How long a journey option returned by a search can still be saved.
+JOURNEY_SELECTION_MAX_AGE_SECONDS = int(os.getenv('JOURNEY_SELECTION_MAX_AGE_SECONDS', '3600'))
+
+# API clients get JSON (not an HTML page) when the CSRF check fails.
+CSRF_FAILURE_VIEW = 'cloudProject.api_views.csrf_failure'

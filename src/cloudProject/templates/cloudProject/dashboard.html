@@ -1,0 +1,88 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard · Disruption Pal</title>
+  <link rel="stylesheet" href="{% static 'cloudProject/style.css' %}">
+</head>
+<body>
+  {# ---------- Top bar ---------- #}
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">!</span><span>Disruption Pal</span></div>
+    <div class="user">
+      {% if user.is_authenticated %}
+        <span class="avatar">{{ user.username|first|upper }}</span>
+        <span class="username">{{ user.username }}</span>
+        {# Django's LogoutView only accepts POST #}
+        <form method="post" action="{% url 'logout' %}">
+          {% csrf_token %}
+          <button type="submit" class="btn btn-ghost btn-sm">Log out</button>
+        </form>
+      {% else %}
+        <a href="{% url 'login' %}" class="btn btn-ghost btn-sm">Log in</a>
+        <a href="{% url 'signup' %}" class="btn btn-primary btn-sm">Sign up</a>
+      {% endif %}
+    </div>
+  </header>
+
+  <main class="dashboard">
+    {# ---------- Heading + route box (draft) ---------- #}
+    <section class="welcome">
+      {% if user.is_authenticated %}
+        <h1>Welcome back, {{ user.username }}</h1>
+      {% else %}
+        <h1>Know about disruptions before you leave</h1>
+      {% endif %}
+      <p class="muted">Tell us where you're going and we'll watch the route for you.</p>
+
+      {# Sends ?origin=...&destination=... to the dashboard view, which asks logged-out users to log in first. #}
+      <form class="card route-box" method="get" action="{% url 'dashboard' %}">
+        <div class="field">
+          <label for="origin">From</label>
+          <div class="input-icon">
+            <span class="dot dot-start"></span>
+            <input type="text" id="origin" name="origin" value="{{ origin }}"
+                   {% if submitted and not origin %}class="input-error"{% endif %}
+                   placeholder="Postcode">
+          </div>
+        </div>
+        <div class="field">
+          <label for="destination">To</label>
+          <div class="input-icon">
+            <span class="dot dot-end"></span>
+            <input type="text" id="destination" name="destination" value="{{ destination }}"
+                   {% if submitted and not destination %}class="input-error"{% endif %}
+                   placeholder="Where are you going?">
+          </div>
+        </div>
+        <div class="btn-wrap">
+          {# Error bubble: pops up above the button if a box is left empty #}
+          {% if error %}
+            <div class="route-error" role="alert">{{ error }}</div>
+          {% endif %}
+          <button type="submit" class="btn btn-primary btn-lg">Monitor route</button>
+        </div>
+      </form>
+      {% if not user.is_authenticated %}
+        <p class="muted small login-note">You'll need to <a href="{% url 'login' %}">log in</a> or <a href="{% url 'signup' %}">sign up</a> to monitor a route.</p>
+      {% endif %}
+    </section>
+  </main>
+
+  {# Fade out the error message after 3 seconds #}
+  <script>
+    const routeError = document.querySelector(".route-error");
+    if (routeError) {
+      // Remove ?origin=...&destination=... from the address bar,
+      // so refreshing the page doesn't show the error again
+      history.replaceState(null, "", window.location.pathname);
+
+      setTimeout(() => {
+        routeError.classList.add("fade-out");
+        setTimeout(() => routeError.remove(), 500);
+      }, 3000);
+    }
+  </script>
+</body>
+</html>
