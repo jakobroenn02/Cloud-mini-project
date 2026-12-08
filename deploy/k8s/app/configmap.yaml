@@ -1,0 +1,16 @@
+# Non-secret settings. Secrets (DJANGO_SECRET_KEY, DB passwords) live in the
+# Kubernetes secrets disruptionpal-app and disruptionpal-migrator (see README).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: disruptionpal-config
+data:
+  DJANGO_DEBUG: "0"
+  DJANGO_ALLOWED_HOSTS: "136-68-44-8.sslip.io,136.68.44.8"
+  # Secure-only cookies + HSTS. Needs HTTPS (managedcertificate.yaml) to be Active.
+  DJANGO_HTTPS: "0"
+  DB_ENGINE: postgres
+  # The Cloud SQL Auth Proxy sidecar listens here inside every pod.
+  DB_HOST: "127.0.0.1"
+  DB_PORT: "5432"
+  DB_NAME: disruptionpal

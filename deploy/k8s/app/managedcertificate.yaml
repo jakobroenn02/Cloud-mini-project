@@ -1,0 +1,9 @@
+# Google-managed TLS certificate. sslip.io resolves 136-68-44-8.sslip.io to
+# 136.68.44.8 (our reserved static IP), which is all Google needs to issue it.
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: web-cert
+spec:
+  domains:
+    - 136-68-44-8.sslip.io

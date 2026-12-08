@@ -1,0 +1,9 @@
+# Database migrations, run as the migrator role (the only role allowed DDL).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: disruptionpal
+resources:
+  - job-migrate.yaml
+images:
+  - name: europe-west2-docker.pkg.dev/cloud-project-514312/disruptionpal/web
+    newTag: bfb5ed9-202612082204
