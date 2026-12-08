@@ -16,7 +16,7 @@ class ExistingPagesTests(TestCase):
         resp = self.client.get("/cloud/dashboard/")
         self.assertEqual(resp.status_code, 200)
         for text in ("Disruption Pal", "Know about disruptions before you leave",
-                     'placeholder="Postcode"', "Where are you going?", "Monitor route"):
+                     'placeholder="Postcode or station"', "Where are you going?", "Find routes"):
             self.assertContains(resp, text)
 
     def test_anonymous_monitor_request_redirects_to_login(self):

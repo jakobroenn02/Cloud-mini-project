@@ -13,3 +13,9 @@ __pycache__/
 # Local SQLite dev database: each developer creates their own with `python manage.py migrate`
 db.sqlite3
 db.sqlite3-journal
+
+# Real database passwords: never commit (use env vars / Kubernetes secrets)
+.pgpass
+
+# Output of `manage.py collectstatic`
+staticfiles/

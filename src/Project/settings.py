@@ -1,4 +1,3 @@
-import os
 """
 Django settings for Project project.
 
@@ -11,24 +10,59 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
+import os
 from pathlib import Path
+
+from django.core.exceptions import ImproperlyConfigured
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
-# Quick-start development settings - unsuitable for production
+def env_bool(name, default=False):
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def env_list(name, default=""):
+    return [item.strip() for item in os.getenv(name, default).split(",") if item.strip()]
+
+
+# Local development works with no environment variables set. The deployment
+# (deploy/k8s/) sets DJANGO_DEBUG=0 and the variables below.
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
+
+# SECURITY WARNING: don't run with debug turned on in production!
+DEBUG = env_bool('DJANGO_DEBUG', True)
 
 # SECURITY WARNING: keep the secret key used in production secret!
 # Read from the environment in deployment. All instances behind a load balancer
 # must share the same value (sessions and journey selection tokens are signed with it).
-SECRET_KEY = os.getenv('DJANGO_SECRET_KEY') or 'django-insecure-3gva(d7hw9)mkpu044sa7o8ua07m7th5v#u9o5$#(^f2!-nte$'
+_DEV_SECRET_KEY = 'django-insecure-3gva(d7hw9)mkpu044sa7o8ua07m7th5v#u9o5$#(^f2!-nte$'
+SECRET_KEY = os.getenv('DJANGO_SECRET_KEY') or _DEV_SECRET_KEY
+if not DEBUG and SECRET_KEY == _DEV_SECRET_KEY:
+    raise ImproperlyConfigured('Set DJANGO_SECRET_KEY when DJANGO_DEBUG is off.')
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+# Comma-separated, e.g. "disruptionpal.example.com". Probes that reach a pod by
+# IP are answered by HealthCheckMiddleware before this check runs.
+ALLOWED_HOSTS = env_list('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1,[::1]')
+# Comma-separated full origins, e.g. "https://disruptionpal.example.com".
+CSRF_TRUSTED_ORIGINS = env_list('DJANGO_CSRF_TRUSTED_ORIGINS')
 
-ALLOWED_HOSTS = []
+if not DEBUG:
+    # The Google load balancer terminates TLS and tells Django the original
+    # scheme in X-Forwarded-Proto. Without this, Django thinks every request is
+    # HTTP and rejects HTTPS form posts as cross-origin.
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+# Set DJANGO_HTTPS=1 once the site is served over HTTPS (HTTP->HTTPS redirect is
+# done by the load balancer, see deploy/k8s/). Cookies are then never sent over HTTP.
+if env_bool('DJANGO_HTTPS'):
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = int(os.getenv('DJANGO_HSTS_SECONDS', '3600'))
 
 
 # Application definition
@@ -44,7 +78,11 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    # First, so Kubernetes/load balancer probes to /healthz skip host checks.
+    'Project.health.HealthCheckMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    # Serves collected static files from gunicorn (no separate file server).
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -84,18 +122,22 @@ if os.getenv("DB_ENGINE", "sqlite") == "sqlite":
             'NAME': BASE_DIR / 'db.sqlite3',
         }
     }
-#otherwise postgres for cloud env
-else:   
-     DATABASES = {           
+# otherwise PostgreSQL (Cloud SQL). On GKE the Cloud SQL Auth Proxy runs next
+# to the app in each pod, so the app connects to 127.0.0.1:5432.
+# If DB_PASSWORD is empty, libpq falls back to ~/.pgpass (or PGPASSFILE).
+else:
+    DATABASES = {
         'default': {
-        "ENGINE": "django.db.backends.postgresql",
-        "OPTIONS": {
-            "service": "postgresql",
-            "passfile": ".pgpass",
-       },
+            'ENGINE': 'django.db.backends.postgresql',
+            'HOST': os.getenv('DB_HOST', '127.0.0.1'),
+            'PORT': os.getenv('DB_PORT', '5432'),
+            'NAME': os.getenv('DB_NAME', 'disruptionpal'),
+            'USER': os.getenv('DB_USER', ''),
+            'PASSWORD': os.getenv('DB_PASSWORD', ''),
+            'CONN_MAX_AGE': 60,
+            'CONN_HEALTH_CHECKS': True,
+        }
     }
-
-}
 
 
 # Password validation
@@ -133,6 +175,8 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+# `collectstatic` copies files here (done in the Dockerfile); WhiteNoise serves them.
+STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 
 # Email

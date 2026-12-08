@@ -1,4 +1,7 @@
 Django==6.1.2
 asgiref==3.12.1
 sqlparse==0.6.0
-psycopg[binary]
+psycopg[binary]==3.3.10
+# Production server and static files (used by the Docker image / GKE)
+gunicorn==27.0.1
+whitenoise==6.12.0
