@@ -1,0 +1,22 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Log in · Disruption Pal</title>
+  <link rel="stylesheet" href="{% static 'cloudProject/style.css' %}">
+</head>
+<body class="auth-page">
+  <main class="auth-card">
+    <div class="brand"><span class="brand-mark">!</span><span>Disruption Pal</span></div>
+    <h1>Log in</h1>
+    <p class="muted">Sign in to your account.</p>
+    <form method="post" class="auth-form">
+      {% csrf_token %}                {# required on every POST form, or Django returns 403 #}
+      {{ form.as_div }}               {# renders the username and password fields plus their errors #}
+      <input type="hidden" name="next" value="{{ next }}">
+      <button type="submit" class="btn btn-primary">Log in</button>
+    </form>
+    <p>No account? <a href="{% url 'signup' %}{% if next %}?next={{ next|urlencode }}{% endif %}">Sign up</a></p>
+  </main>
+</body>
+</html>

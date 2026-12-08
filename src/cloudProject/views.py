@@ -5,6 +5,7 @@ from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import UserCreationForm
 from django.shortcuts import redirect, render
+from django.utils.http import url_has_allowed_host_and_scheme
 # Create your views here.
 
 
@@ -16,17 +17,20 @@ def signup(request):
     Passwords are stored as salted hashes (PBKDF2), never plain text."""
     if request.user.is_authenticated:
         return redirect("dashboard")
-
+    next_url = request.POST.get("next", request.GET.get("next", ""))
+    if not url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        next_url = ""
+        
     if request.method == "POST":
         form = UserCreationForm(request.POST)
         if form.is_valid():
             user = form.save()
             login(request, user)
-            return redirect("dashboard")
+            return redirect(next_url or "dashboard")
     else:
         form = UserCreationForm()
 
-    return render(request, "cloudProject/signup.html", {"form": form})
+    return render(request, "cloudProject/signup.html", {"form": form, "next": next_url})
 
 def dashboard(request):
     """Main page (draft). Anyone can view it.

@@ -36,53 +36,255 @@
       {% endif %}
       <p class="muted">Tell us where you're going and we'll watch the route for you.</p>
 
-      {# Sends ?origin=...&destination=... to the dashboard view, which asks logged-out users to log in first. #}
-      <form class="card route-box" method="get" action="{% url 'dashboard' %}">
+      <form class="card route-box" id="route-form" novalidate>
         <div class="field">
           <label for="origin">From</label>
           <div class="input-icon">
             <span class="dot dot-start"></span>
-            <input type="text" id="origin" name="origin" value="{{ origin }}"
-                   {% if submitted and not origin %}class="input-error"{% endif %}
-                   placeholder="Postcode">
+            <input type="text" id="origin" name="origin" placeholder="Postcode or station" autocomplete="off">
           </div>
         </div>
         <div class="field">
           <label for="destination">To</label>
           <div class="input-icon">
             <span class="dot dot-end"></span>
-            <input type="text" id="destination" name="destination" value="{{ destination }}"
-                   {% if submitted and not destination %}class="input-error"{% endif %}
-                   placeholder="Where are you going?">
+            <input type="text" id="destination" name="destination" placeholder="Where are you going?" autocomplete="off">
           </div>
         </div>
         <div class="btn-wrap">
-          {# Error bubble: pops up above the button if a box is left empty #}
-          {% if error %}
-            <div class="route-error" role="alert">{{ error }}</div>
-          {% endif %}
-          <button type="submit" class="btn btn-primary btn-lg">Monitor route</button>
+          {# The error bubble is added here by showError() #}
+          <button type="submit" class="btn btn-primary btn-lg" id="search-btn">Find routes</button>
         </div>
       </form>
+      
       {% if not user.is_authenticated %}
         <p class="muted small login-note">You'll need to <a href="{% url 'login' %}">log in</a> or <a href="{% url 'signup' %}">sign up</a> to monitor a route.</p>
       {% endif %}
     </section>
+    
+    {% if user.is_authenticated %}
+      <section class="panel" id="suggestions-panel" hidden>
+        <h2>Did you mean...?</h2>
+        <div id="suggestions"></div>
+      </section>
+
+      <section class="panel" id="options-panel" hidden>
+        <h2>Pick a route to monitor</h2>
+        <div class="list" id="options"></div>
+      </section>
+
+    {% endif %}
   </main>
 
-  {# Fade out the error message after 3 seconds #}
-  <script>
-    const routeError = document.querySelector(".route-error");
-    if (routeError) {
-      // Remove ?origin=...&destination=... from the address bar,
-      // so refreshing the page doesn't show the error again
-      history.replaceState(null, "", window.location.pathname);
+  {% csrf_token %}
 
+  <script>
+    /* Dashboard: handles the route form in the browser instead of reloading the page. */
+    const IS_LOGGED_IN = "{{ user.is_authenticated|yesno:'true,false' }}" === "true";
+
+    const form = document.getElementById("route-form");
+    const originInput = document.getElementById("origin");
+    const destInput = document.getElementById("destination");
+    const searchBtn = document.getElementById("search-btn");
+
+        // API addresses (from the backend's urls.py)
+    const API = {
+      options:  "/cloud/api/journey-options/",
+      journeys: "/cloud/api/journeys/",
+    };
+    const csrftoken = document.querySelector("[name=csrfmiddlewaretoken]").value;
+
+    // One wrapper for every API call: adds the CSRF header and reads the JSON.
+    // Returns { status, data } and never throws, so callers just check status.
+    async function api(url, options = {}) {
+      try {
+        const res = await fetch(url, {
+          ...options,
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json", "X-CSRFToken": csrftoken, ...options.headers },
+        });
+        const data = res.status === 204 ? null : await res.json().catch(() => null);
+        return { status: res.status, data };
+      } catch (err) {
+        return { status: 0, data: null }; // server unreachable
+      }
+    }
+
+    // Shows the red bubble above the button, then fades it out after 3 seconds.
+    function showError(message) {
+      document.querySelector(".route-error")?.remove();
+      const bubble = document.createElement("div");
+      bubble.className = "route-error";
+      bubble.setAttribute("role", "alert");
+      bubble.textContent = message;
+      searchBtn.before(bubble);
       setTimeout(() => {
-        routeError.classList.add("fade-out");
-        setTimeout(() => routeError.remove(), 500);
+        bubble.classList.add("fade-out");
+        setTimeout(() => bubble.remove(), 500);
       }, 3000);
     }
+
+    function formatTime(iso) {
+      return new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    }
+
+    // Hide both result panels before a new search
+    function hidePanels() {
+      document.getElementById("suggestions-panel").hidden = true;
+      document.getElementById("options-panel").hidden = true;
+    }
+
+    function showRouteOptions(options) {
+      const list = document.getElementById("options");
+      list.replaceChildren(); // clear old options
+      if (!options.length) return showError("No routes found.");
+
+      for (const option of options) {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "card option";
+
+        const main = document.createElement("div");
+
+        const title = document.createElement("div");
+        title.className = "option-title";
+        title.textContent = option.summary;
+
+        const times = document.createElement("div");
+        times.className = "muted small";
+        times.textContent = `${formatTime(option.departure_time)} → ${formatTime(option.arrival_time)}`;
+
+        const chips = document.createElement("div");
+        chips.className = "chips";
+        for (const leg of option.legs) {
+          if (!leg.line_name) continue;
+          const chip = document.createElement("span");
+          chip.className = "chip";
+          chip.textContent = leg.line_name;
+          chips.append(chip);
+        }
+
+        const duration = document.createElement("div");
+        duration.className = "option-duration";
+        duration.textContent = `${option.duration_minutes} min`;
+
+        main.append(title, times, chips);
+        card.append(main, duration);
+        card.addEventListener("click", () => console.log("Selected:", option.selection)); // step 5 saves it
+        list.append(card);
+      }
+      document.getElementById("options-panel").hidden = false;
+    }
+
+        // 300: TfL wasn't sure which place was meant, so show its suggestions.
+    function showSuggestions(data) {
+      const box = document.getElementById("suggestions");
+      box.replaceChildren(); // clear old suggestions
+
+      const fromGroup = suggestionGroup(data.from, originInput);
+      const toGroup = suggestionGroup(data.to, destInput);
+      if (fromGroup) box.append(fromGroup);
+      if (toGroup) box.append(toGroup);
+
+      if (!fromGroup && !toGroup) return showError(data.message || "We couldn't find those places. Try a postcode.");
+      document.getElementById("suggestions-panel").hidden = false;
+    }
+
+    // turn names in UPPERCASE into lowercase.
+    function tidyName(text) {
+      if (text !== text.toUpperCase()) return text;
+      return text.toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase());
+    }
+
+    function suggestionGroup(side, input) {
+      const places = side?.options || [];
+      if (!places.length) return null;
+
+      const group = document.createElement("div");
+      group.className = "suggestion-group";
+
+      const heading = document.createElement("p");
+      heading.className = "muted small";
+      heading.textContent = `"${side.query}" could mean:`;
+
+      const list = document.createElement("div");
+      list.className = "suggestion-list";
+
+      for (const place of places) {
+        // TfL names look like "City of London, Bank": the area, then the place
+        const commaAt = place.name.indexOf(", ");
+        const area = commaAt === -1 ? "" : place.name.slice(0, commaAt);
+        const placeName = tidyName(commaAt === -1 ? place.name : place.name.slice(commaAt + 2));
+
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "suggestion";
+
+        const nameEl = document.createElement("span");
+        nameEl.className = "suggestion-name";
+        nameEl.textContent = placeName;
+
+        const areaEl = document.createElement("span");
+        areaEl.className = "suggestion-area";
+        areaEl.textContent = area.replace("London Borough of ", "");
+
+        const typeEl = document.createElement("span");
+        typeEl.className = "suggestion-type";
+        typeEl.textContent = place.place_type === "StopPoint" ? "Stop" : "Place";
+
+        button.append(nameEl, areaEl, typeEl);
+        button.addEventListener("click", () => {
+          input.value = area ? `${area}, ${placeName}` : placeName; // full name, e.g. "City of London, Bank" 
+          input.dataset.value = place.value; // what TfL needs (a stop ID or coordinates)
+          search();                          // search again with the chosen place
+        });
+        list.append(button);
+      }
+
+      group.append(heading, list);
+      return group;
+    }
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault(); // stop the page from reloading
+      search();
+    });
+
+    async function search() {
+      const from = originInput.value.trim();
+      const to = destInput.value.trim();
+
+      // Red outline on any empty box
+      originInput.classList.toggle("input-error", !from);
+      destInput.classList.toggle("input-error", !to);
+      if (!from || !to) return showError("Please fill in both boxes.");
+
+      if (!IS_LOGGED_IN) return showError("Please log in or sign up to monitor a route.");
+
+      hidePanels();
+      searchBtn.disabled = true;
+      searchBtn.textContent = "Searching…";
+
+      // If the user picked a suggestion, send its exact ID/coordinates instead of the typed text
+      const fromValue = originInput.dataset.value || from;
+      const toValue = destInput.dataset.value || to;
+      const url = `${API.options}?from=${encodeURIComponent(fromValue)}&to=${encodeURIComponent(toValue)}`;
+      const { status, data } = await api(url);
+
+      searchBtn.disabled = false;
+      searchBtn.textContent = "Find routes";
+
+      if (status === 200) return showRouteOptions(data.options);
+      if (status === 300) return showSuggestions(data);
+      showError(data?.message || data?.detail || `Search failed (error ${status}).`);
+    }
+
+    // When the user types, remove the red outline and forget any suggestion they picked earlier
+    [originInput, destInput].forEach((input) =>
+      input.addEventListener("input", () => {
+        input.classList.remove("input-error");
+        delete input.dataset.value;
+      }));
   </script>
 </body>
 </html>

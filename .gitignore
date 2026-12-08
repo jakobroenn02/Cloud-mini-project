@@ -9,3 +9,7 @@
 __pycache__/
 *.pyc
 .env
+
+# Local SQLite dev database: each developer creates their own with `python manage.py migrate`
+db.sqlite3
+db.sqlite3-journal

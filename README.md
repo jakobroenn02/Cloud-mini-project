@@ -293,7 +293,19 @@ Tables `cloudProject_savedjourney` (FK `owner_id` → `auth_user`, `ON DELETE CA
 * **Dashboard and API integration (Mimu):** call `GET /cloud/api/journey-options/?from=&to=`. On 300, show `to.options[].name` / `from.options[].name` and search again with the chosen `value`. Save with `POST /cloud/api/journeys/` and body `{"name": ..., "selection": option.selection}` plus the `X-CSRFToken` header. Show `status` as: `no_relevant_disruption` green, `advisory` amber ("line-level, may not affect your section"), `disrupted` red with `reason` and `matched_stops`, `unknown` grey ("could not verify"). Never show `unknown` as good service.
 * **Cloud database (Kiran):** run `python manage.py migrate` against Cloud SQL (migrations `0001`, `0002`). Role privileges are listed under *Database notes* above. A read-only role with SELECT is enough to demonstrate listing and retrieving journeys.
 * **Deployment, HTTPS and scaling (Jakob, later):** every instance needs the same `DJANGO_SECRET_KEY`; `TFL_APP_KEY` is optional; instances need outbound HTTPS to `api.tfl.gov.uk`. Load-test `/cloud/api/health/` (database only; it returns the serving `instance` hostname as load-balancing evidence) or an authenticated `GET /cloud/api/journeys/`. Do not load-test `journey-options` or `status`, which call TfL. `DEBUG` and `ALLOWED_HOSTS` still need production values.
-* **Periodic monitoring and alerts (owner not assigned yet):** reuse `check_journey_status(journey, client=None, save=True)` from `disruptions.py`. Each match has a stable `key` to de-duplicate a continuing disruption, and `checked_at` gives the time of the check. `latest_status` is a snapshot only; there is no alert history table. Roads are not matched (`roads.checked` is `false`). Status reflects TfL *now*, not the planned departure time.
+* **Periodic monitoring and alerts:** done, see *Monitoring and alerts* below.
+
+### Monitoring and alerts
+
+Saved journeys can be checked again and again. Each new disruption on a journey becomes an **alert**, and the same disruption is never alerted twice (one `Alert` row per journey and disruption `key`). If TfL can't be reached, no alert is made and the journey's status becomes `unknown`.
+
+* **Scheduled check:** `python manage.py check_journeys` checks every saved journey and prints any new alerts. Run it on a schedule in the cloud (for example every 5 minutes with cron or Cloud Scheduler).
+* **"Check my journeys" button:** `POST /cloud/api/alerts/check/` (with the `X-CSRFToken` header) checks the logged-in user's journeys now and returns `{"count": n, "new_alerts": [...]}`.
+* **List my alerts:** `GET /cloud/api/alerts/` returns `{"count": n, "results": [...]}`, newest first. Users only see alerts for their own journeys.
+* Each alert has `id`, `journey_id`, `journey_name`, `line_id`, `severity` (for example "Part Suspended"), `reason`, `confirmed` and `created_at`. Show `confirmed: true` in red (it affects the user's stops) and `false` in amber (line-wide warning).
+* Code: `monitoring.py` (`check_journey_and_alert()`), `management/commands/check_journeys.py`, the `Alert` model in `models.py`, and tests in `tests/test_alerts.py`.
+
+The old unused `user` model that stored plain-text passwords has been removed (migration `0003`). Accounts use Django's built-in `User`, which stores hashed passwords.
 
 
 # Cloud Mini-Project Checklist (40 Points)

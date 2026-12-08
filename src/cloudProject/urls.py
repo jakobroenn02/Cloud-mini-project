@@ -11,6 +11,8 @@ api_urlpatterns = [
         path("journeys/", api_views.journeys_collection, name="api-journeys"),
         path("journeys/<int:journey_id>/", api_views.journey_detail, name="api-journey-detail"),
         path("journeys/<int:journey_id>/status/", api_views.journey_status, name="api-journey-status"),
+        path("alerts/", api_views.alerts_list, name="api-alerts"),
+        path("alerts/check/", api_views.alerts_check, name="api-alerts-check"),
 ]
 
 urlpatterns = [
