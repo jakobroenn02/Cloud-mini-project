@@ -7,8 +7,8 @@ metadata:
 data:
   DJANGO_DEBUG: "0"
   DJANGO_ALLOWED_HOSTS: "136-68-44-8.sslip.io,136.68.44.8"
-  # Secure-only cookies + HSTS. Needs HTTPS (managedcertificate.yaml) to be Active.
-  DJANGO_HTTPS: "0"
+  # Secure-only cookies + HSTS (HTTPS via managedcertificate.yaml).
+  DJANGO_HTTPS: "1"
   DB_ENGINE: postgres
   # The Cloud SQL Auth Proxy sidecar listens here inside every pod.
   DB_HOST: "127.0.0.1"
