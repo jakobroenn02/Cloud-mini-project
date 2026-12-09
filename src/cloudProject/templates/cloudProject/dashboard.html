@@ -241,15 +241,31 @@
         chips.append(chip);
       }
 
-      main.append(name, route, chips);
+      const reason = document.createElement("div");
+      reason.className = "status-reason muted";
+      reason.hidden = true;
+
+      main.append(name, route, chips, reason);
       const side = document.createElement("div");
       side.className = "journey-side";
+
+      const badge = document.createElement("span");
+      badge.className = "badge badge-grey";
+
       const duration = document.createElement("span");
       duration.className = "muted";
       duration.textContent = `${journey.duration_minutes} min`;
-      side.append(duration);
+
+      const checkBtn = document.createElement("button");
+      checkBtn.type = "button";
+      checkBtn.className = "btn btn-ghost btn-sm";
+      checkBtn.textContent = "Check";
+      checkBtn.addEventListener("click", () => checkStatus(card));
+
+      side.append(badge, duration, checkBtn);
 
       card.append(main, side);
+      setStatus(card, journey.latest_status?.status || "unchecked");
       return card;
     }
 
@@ -259,6 +275,7 @@
       const card = journeyCard(journey);
       atTop ? list.prepend(card) : list.append(card);
       updateJourneysEmpty();
+      checkStatus(card); // live check with TfL
     }
 
     // Shows "No saved journeys yet" when the list is empty
@@ -276,6 +293,50 @@
       list.replaceChildren();
       for (const journey of data.results) addJourney(journey);
       updateJourneysEmpty();
+    }
+
+    // show colour based on the status
+    const STATUS_LOOK = {
+      no_relevant_disruption: { colour: "green", text: "Good service" },
+      advisory:               { colour: "amber", text: "Advisory" },
+      disrupted:              { colour: "red",   text: "Disrupted" },
+      unknown:                { colour: "grey",  text: "Couldn't check" },
+      unchecked:              { colour: "grey",  text: "Not checked yet" },
+      checking:               { colour: "grey",  text: "Checking…" },
+    };
+
+    // Updates a card's badge and reason text
+    function setStatus(card, statusWord, reasons = []) {
+      const look = STATUS_LOOK[statusWord] || STATUS_LOOK.unknown;
+      const badge = card.querySelector(".badge");
+      badge.className = `badge badge-${look.colour}`;
+      badge.textContent = look.text;
+
+      const reasonEl = card.querySelector(".status-reason");
+      reasonEl.textContent = reasons.join(" ");
+      reasonEl.hidden = reasons.length === 0;
+    }
+
+    // Collects TfL's reason text from every leg that matched a disruption
+    function disruptionReasons(statusData) {
+      const reasons = [];
+      for (const leg of statusData.legs || []) {
+        for (const match of leg.matches || []) {
+          const text = (match.reason || match.severity_description || "").trim();
+          if (text && !reasons.includes(text)) reasons.push(text);
+        }
+      }
+      return reasons;
+    }
+
+    // Asks the backend to check this journey against TfL right now
+    async function checkStatus(card) {
+      setStatus(card, "checking");
+      const { status, data } = await api(`${API.journeys}${card.dataset.id}/status/`);
+      if (status !== 200) return setStatus(card, "unknown");
+
+      const showReasons = data.status === "advisory" || data.status === "disrupted";
+      setStatus(card, data.status, showReasons ? disruptionReasons(data) : []);
     }
 
         // 300: TfL wasn't sure which place was meant, so show its suggestions.
@@ -387,7 +448,7 @@
         input.classList.remove("input-error");
         delete input.dataset.value;
       }));
-      
+
       if (IS_LOGGED_IN) loadJourneys();
   </script>
 </body>
