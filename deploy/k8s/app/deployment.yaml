@@ -14,7 +14,8 @@ spec:
       labels: {app: disruptionpal-web}
     spec:
       serviceAccountName: disruptionpal
-      terminationGracePeriodSeconds: 30
+      # 15 s preStop wait + up to 30 s for gunicorn to finish in-flight requests.
+      terminationGracePeriodSeconds: 60
       initContainers:
         # Native sidecar (restartPolicy: Always): starts before the app, stays
         # running, and gives the app an encrypted, IAM-authorised connection
@@ -54,13 +55,31 @@ spec:
               valueFrom: {secretKeyRef: {name: disruptionpal-app, key: DB_PASSWORD}}
             - name: DJANGO_SECRET_KEY
               valueFrom: {secretKeyRef: {name: disruptionpal-app, key: DJANGO_SECRET_KEY}}
+          # Probe timeouts are generous because a pod under load (or just
+          # started, before Python has warmed up) can take over a second to
+          # answer while its CPU is saturated. The load test showed the default
+          # 1 s timeout restarting healthy pods during a scale-up.
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 30
           readinessProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 5
+            timeoutSeconds: 3
           livenessProbe:
+            # Only for a hung process: restart after a minute of no answers.
             httpGet: {path: /healthz, port: http}
-            initialDelaySeconds: 10
             periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          lifecycle:
+            # When a pod is removed (scale-down, rollout, preemption) the load
+            # balancer keeps sending it requests for ~12 s until the endpoint is
+            # detached. Keep serving during that window so they don't get 502s.
+            preStop:
+              exec: {command: [sleep, "15"]}
           resources:
             requests: {cpu: 200m, memory: 448Mi}
             limits: {memory: 448Mi}

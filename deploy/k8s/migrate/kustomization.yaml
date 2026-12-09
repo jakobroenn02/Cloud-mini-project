@@ -6,4 +6,4 @@ resources:
   - job-migrate.yaml
 images:
   - name: europe-west2-docker.pkg.dev/cloud-project-514312/disruptionpal/web
-    newTag: bfb5ed9-202612082204
+    newTag: 90e9f04-202612091255
