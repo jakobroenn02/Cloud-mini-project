@@ -5,9 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dashboard · Disruption Pal</title>
   <link rel="stylesheet" href="{% static 'cloudProject/style.css' %}">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23c2410c'/%3E%3Ctext x='16' y='24' font-size='22' font-weight='700' font-family='Arial' fill='white' text-anchor='middle'%3E!%3C/text%3E%3C/svg%3E">
 </head>
 <body>
-  {# ---------- Top bar ---------- #}
+  {# Top bar #}
   <header class="topbar">
     <div class="brand"><span class="brand-mark">!</span><span>Disruption Pal</span></div>
     <div class="user">
@@ -73,6 +74,21 @@
         <div class="list" id="options"></div>
       </section>
 
+      <section class="panel" id="alerts-panel">
+        <div class="panel-head">
+          <h2>Alerts</h2>
+          <button type="button" class="btn btn-primary btn-sm" id="check-all-btn">Check my journeys</button>
+        </div>
+        <p class="muted" id="alerts-empty" hidden>No alerts. Your journeys look clear.</p>
+        <div class="list" id="alerts"></div>
+      </section>
+
+      <section class="panel" id="journeys-panel">
+        <h2>My journeys</h2>
+        <p class="muted" id="journeys-empty" hidden>No saved journeys yet. Search above to add one.</p>
+        <div class="list" id="journeys"></div>
+      </section>
+
     {% endif %}
   </main>
 
@@ -91,6 +107,8 @@
     const API = {
       options:  "/cloud/api/journey-options/",
       journeys: "/cloud/api/journeys/",
+      alerts:      "/cloud/api/alerts/",
+      alertsCheck: "/cloud/api/alerts/check/",
     };
     const csrftoken = document.querySelector("[name=csrfmiddlewaretoken]").value;
 
@@ -170,16 +188,276 @@
 
         main.append(title, times, chips);
         card.append(main, duration);
-        card.addEventListener("click", () => console.log("Selected:", option.selection)); // step 5 saves it
+                card.addEventListener("click", () => saveJourney(option, card));
         list.append(card);
       }
       document.getElementById("options-panel").hidden = false;
     }
 
-        // 300: TfL wasn't sure which place was meant, so show its suggestions.
+        // Green bubble for good news
+    function showNotice(message) {
+      showError(message);
+      document.querySelector(".route-error").classList.add("route-ok");
+    }
+
+    // Click a route card and it will save that exact route as a journey
+    async function saveJourney(option, card) {
+      card.disabled = true; // stop a double click saving it twice
+      const { status, data } = await api(API.journeys, {
+        method: "POST",
+        body: JSON.stringify({ selection: option.selection }),
+      });
+      card.disabled = false;
+
+      if (status !== 201) return showError(data?.error?.message || `Couldn't save this route (error ${status}).`);
+
+      if (data?.id) addJourney(data, true);
+      else loadJourneys();
+      hidePanels();
+      form.reset();
+      delete originInput.dataset.value;
+      delete destInput.dataset.value;
+      showNotice("Journey saved. We'll watch it for you.");
+    }
+
+    // "Bank Underground Station" → "Bank" (keeps the card short)
+    function shortStop(name) {
+      return name.replace(/ (Underground|Rail|DLR) Station$/, "");
+    }
+
+    // Builds one card for a saved journey
+    function journeyCard(journey) {
+      const card = document.createElement("div");
+      card.className = "card journey";
+      card.dataset.id = journey.id;
+
+      const main = document.createElement("div");
+      main.className = "journey-main";
+
+      const name = document.createElement("div");
+      name.className = "journey-name";
+      name.textContent = journey.name;
+
+      const route = document.createElement("div");
+      route.className = "muted small";
+      route.textContent = `${shortStop(journey.origin.name)} → ${shortStop(journey.destination.name)}`;
+
+      const chips = document.createElement("div");
+      chips.className = "chips";
+      for (const leg of journey.legs) {
+        if (!leg.line_name) continue;
+        const chip = document.createElement("span");
+        chip.className = "chip";
+        chip.textContent = leg.mode === "bus" ? `${leg.line_name} bus` : leg.line_name;
+        chips.append(chip);
+      }
+
+      const reason = document.createElement("div");
+      reason.className = "status-reason muted";
+      reason.hidden = true;
+
+      main.append(name, route, chips, reason);
+
+      const side = document.createElement("div");
+      side.className = "journey-side";
+
+      const badge = document.createElement("span");
+      badge.className = "badge badge-grey";
+
+      const duration = document.createElement("span");
+      duration.className = "muted";
+      duration.textContent = `${journey.duration_minutes} min`;
+
+      const checkBtn = document.createElement("button");
+      checkBtn.type = "button";
+      checkBtn.className = "btn btn-ghost btn-sm";
+      checkBtn.textContent = "Check";
+      checkBtn.addEventListener("click", () => checkStatus(card));
+
+      // NEW: Rename button
+      const renameBtn = document.createElement("button");
+      renameBtn.type = "button";
+      renameBtn.className = "btn btn-ghost btn-sm";
+      renameBtn.textContent = "Rename";
+      renameBtn.addEventListener("click", () => renameJourney(card, name));
+
+      // NEW: Delete button
+      const deleteBtn = document.createElement("button");
+      deleteBtn.type = "button";
+      deleteBtn.className = "btn btn-ghost btn-sm";
+      deleteBtn.textContent = "Delete";
+      deleteBtn.addEventListener("click", () => deleteJourney(card));
+
+      side.append(badge, duration, checkBtn, renameBtn, deleteBtn); // NEW: added renameBtn, deleteBtn
+
+      card.append(main, side);
+      setStatus(card, journey.latest_status?.status || "unchecked");
+      return card;
+    }
+
+    // Adds a journey card to the list (newly saved ones go at the top)
+    function addJourney(journey, atTop = false) {
+      const list = document.getElementById("journeys");
+      const card = journeyCard(journey);
+      atTop ? list.prepend(card) : list.append(card);
+      updateJourneysEmpty();
+      checkStatus(card); // live check with TfL
+    }
+
+    // Shows "No saved journeys yet" when the list is empty
+    function updateJourneysEmpty() {
+      const isEmpty = document.getElementById("journeys").children.length === 0;
+      document.getElementById("journeys-empty").hidden = !isEmpty;
+    }
+
+    // Loads the user's saved journeys when the page opens
+    async function loadJourneys() {
+      const { status, data } = await api(API.journeys);
+      if (status !== 200) return showError(data?.error?.message || `Couldn't load your journeys (error ${status}).`);
+
+      const list = document.getElementById("journeys");
+      list.replaceChildren();
+      for (const journey of data.results) addJourney(journey);
+      updateJourneysEmpty();
+    }
+
+    // show colour based on the status
+    const STATUS_LOOK = {
+      no_relevant_disruption: { colour: "green", text: "Good service" },
+      advisory:               { colour: "amber", text: "Advisory" },
+      disrupted:              { colour: "red",   text: "Disrupted" },
+      unknown:                { colour: "grey",  text: "Couldn't check" },
+      unchecked:              { colour: "grey",  text: "Not checked yet" },
+      checking:               { colour: "grey",  text: "Checking…" },
+    };
+
+    // Updates a card's badge and reason text
+    function setStatus(card, statusWord, reasons = []) {
+      const look = STATUS_LOOK[statusWord] || STATUS_LOOK.unknown;
+      const badge = card.querySelector(".badge");
+      badge.className = `badge badge-${look.colour}`;
+      badge.textContent = look.text;
+
+      const reasonEl = card.querySelector(".status-reason");
+      reasonEl.textContent = reasons.join(" ");
+      reasonEl.hidden = reasons.length === 0;
+    }
+
+    // Collects TfL's reason text from every leg that matched a disruption
+    function disruptionReasons(statusData) {
+      const reasons = [];
+      for (const leg of statusData.legs || []) {
+        for (const match of leg.matches || []) {
+          const text = (match.reason || match.severity_description || "").trim();
+          if (text && !reasons.includes(text)) reasons.push(text);
+        }
+      }
+      return reasons;
+    }
+
+    // Asks the backend to check this journey against TfL right now
+    async function checkStatus(card) {
+      setStatus(card, "checking");
+      const { status, data } = await api(`${API.journeys}${card.dataset.id}/status/`);
+      if (status !== 200) return setStatus(card, "unknown");
+
+      const showReasons = data.status === "advisory" || data.status === "disrupted";
+      setStatus(card, data.status, showReasons ? disruptionReasons(data) : []);
+    }
+
+    // Rename a journey (PATCH /cloud/api/journeys/{id}/)
+    async function renameJourney(card, nameEl) {
+      const newName = window.prompt("New name for this journey:", nameEl.textContent);
+      if (newName === null) return;              
+      const trimmed = newName.trim();
+      if (!trimmed || trimmed === nameEl.textContent) return;
+
+      const { status, data } = await api(`${API.journeys}${card.dataset.id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ name: trimmed }),
+      });
+      if (status !== 200) return showError(data?.error?.message || `Couldn't rename (error ${status}).`);
+
+      nameEl.textContent = data?.name || trimmed;
+      showNotice("Journey renamed.");
+    }
+
+    // Delete a journey 
+    async function deleteJourney(card) {
+      if (!window.confirm("Stop monitoring this journey?")) return;
+
+      const { status, data } = await api(`${API.journeys}${card.dataset.id}/`, { method: "DELETE" });
+
+      // 204 = deleted; 404 = it was already gone, so remove the card either way
+      if (status === 204 || status === 404) {
+        card.remove();
+        updateJourneysEmpty();
+        return showNotice("Journey deleted.");
+      }
+      showError(data?.error?.message || `Couldn't delete (error ${status}).`);
+    }
+    
+    // Change format date and time
+    function formatDateTime(iso) {
+      return new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    }
+
+    // Builds one alert card. Field names are read with fallbacks and check them against a real alert.
+    function alertCard(alert) {
+      const card = document.createElement("div");
+      const isAmber = alert.status === "advisory" || alert.severity === "advisory";
+      card.className = `card alert${isAmber ? " alert-amber" : ""}`;
+
+      const title = document.createElement("div");
+      title.className = "alert-title";
+      title.textContent = alert.journey_name || alert.journey?.name || "Your journey";
+
+      const message = document.createElement("div");
+      message.textContent = alert.message || alert.reason || alert.description || alert.detail || "";
+
+      const when = document.createElement("div");
+      when.className = "muted small";
+      const time = alert.created_at || alert.detected_at;
+      when.textContent = time ? formatDateTime(time) : "";
+
+      card.append(title, message, when);
+      return card;
+    }
+
+    // Loads the user's alerts
+    async function loadAlerts() {
+      const { status, data } = await api(API.alerts);
+      if (status !== 200) return showError(data?.error?.message || `Couldn't load alerts (error ${status}).`);
+      if (data.results.length) console.log("First alert:", data.results[0]);
+
+      const list = document.getElementById("alerts");
+      list.replaceChildren();
+      for (const alert of data.results) list.append(alertCard(alert));
+      document.getElementById("alerts-empty").hidden = data.results.length > 0;
+    }
+
+    // "Check my journeys": checks every journey and creates new alerts
+    async function checkAllJourneys() {
+      const button = document.getElementById("check-all-btn");
+      button.disabled = true;
+      button.textContent = "Checking…";
+
+      const { status, data } = await api(API.alertsCheck, { method: "POST" });
+
+      button.disabled = false;
+      button.textContent = "Check my journeys";
+
+      if (status < 200 || status >= 300) return showError(data?.error?.message || `Couldn't check journeys (error ${status}).`);
+
+      loadAlerts();                                                     
+      document.querySelectorAll("#journeys .journey").forEach(checkStatus); 
+      showNotice("Journeys checked.");
+    }
+
+    // 300: TfL wasn't sure which place was meant, so show its suggestions.
     function showSuggestions(data) {
       const box = document.getElementById("suggestions");
-      box.replaceChildren(); // clear old suggestions
+      box.replaceChildren(); 
 
       const fromGroup = suggestionGroup(data.from, originInput);
       const toGroup = suggestionGroup(data.to, destInput);
@@ -258,7 +536,7 @@
       originInput.classList.toggle("input-error", !from);
       destInput.classList.toggle("input-error", !to);
       if (!from || !to) return showError("Please fill in both boxes.");
-
+      if (from.length < 3 || to.length < 3) return showError("Please type at least 3 characters.");
       if (!IS_LOGGED_IN) return showError("Please log in or sign up to monitor a route.");
 
       hidePanels();
@@ -285,6 +563,12 @@
         input.classList.remove("input-error");
         delete input.dataset.value;
       }));
+
+    if (IS_LOGGED_IN) {
+      document.getElementById("check-all-btn").addEventListener("click", checkAllJourneys);
+      loadJourneys();
+      loadAlerts();
+    }
   </script>
 </body>
 </html>
