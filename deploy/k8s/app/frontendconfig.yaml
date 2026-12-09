@@ -1,0 +1,9 @@
+# HTTP -> HTTPS redirect at the load balancer (301). Only enable once web-cert
+# is Active, otherwise HTTP visitors are sent to a site without a certificate.
+apiVersion: networking.gke.io/v1beta1
+kind: FrontendConfig
+metadata:
+  name: web
+spec:
+  redirectToHttps:
+    enabled: true

@@ -1,0 +1,14 @@
+# Container-native load balancing: the Google load balancer sends traffic
+# straight to pod IPs (network endpoint groups), spread across all ready pods.
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  annotations:
+    cloud.google.com/neg: '{"ingress": true}'
+    cloud.google.com/backend-config: '{"default": "web"}'
+spec:
+  type: ClusterIP
+  selector: {app: disruptionpal-web}
+  ports:
+    - {name: http, port: 80, targetPort: http}

@@ -1,0 +1,19 @@
+# Keep the image small and free of local secrets/state.
+.git
+.gitignore
+.dockerignore
+venv
+.venv
+bin
+include
+lib
+lib64
+pyvenv.cfg
+deploy
+README.md
+**/__pycache__
+**/*.pyc
+**/db.sqlite3*
+**/.pgpass
+**/.env
+src/staticfiles

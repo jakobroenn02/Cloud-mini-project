@@ -50,7 +50,12 @@ Open http://127.0.0.1:8000/ (redirects to `/cloud/dashboard/`). The database def
 | Variable | Default | Purpose |
 |---|---|---|
 | `DJANGO_SECRET_KEY` | insecure dev key | Signs sessions, CSRF tokens **and journey selection tokens**. Every deployed instance must use the same value. |
+| `DJANGO_DEBUG` | `1` | Set `0` in deployment. With debug off, `DJANGO_SECRET_KEY` is required and the app trusts `X-Forwarded-Proto` from the load balancer. |
+| `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1]` | Comma-separated host names the app answers to. Probes to `/healthz` skip this check. |
+| `DJANGO_CSRF_TRUSTED_ORIGINS` | empty | Comma-separated origins such as `https://example.com`, only needed for cross-origin form posts. |
+| `DJANGO_HTTPS` | `0` | Set `1` once served over HTTPS: secure-only session/CSRF cookies and HSTS (`DJANGO_HSTS_SECONDS`, default 3600). |
 | `DB_ENGINE` | `sqlite` | Anything else switches to PostgreSQL (configured by Kiran, the database owner). |
+| `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` | `127.0.0.1` / `5432` / `disruptionpal` / empty / empty | PostgreSQL connection. On GKE the Cloud SQL Auth Proxy listens on `127.0.0.1:5432` inside each pod. An empty password falls back to `~/.pgpass`. |
 | `TFL_APP_KEY` | empty | Optional TfL Unified API key, sent as the `app_key` query parameter. Never commit it. |
 | `TFL_BASE_URL` | `https://api.tfl.gov.uk` | TfL API base URL. |
 | `TFL_TIMEOUT_SECONDS` | `8` | Timeout for each outbound TfL request. |
@@ -292,7 +297,7 @@ Tables `cloudProject_savedjourney` (FK `owner_id` → `auth_user`, `ON DELETE CA
 * **Accounts (Efe):** journeys reference `settings.AUTH_USER_MODEL` and use Django sessions. `login.html` and `signup.html` are still empty, so the browser forms render blank (POSTs to them already work). The missing `from django.contrib.auth import login` in `views.signup` was added, because successful signups crashed with a NameError. Django rotates `csrftoken` at login, so clients must re-read the cookie. The unused plaintext `user` model in `models.py` can probably be removed.
 * **Dashboard and API integration (Mimu):** call `GET /cloud/api/journey-options/?from=&to=`. On 300, show `to.options[].name` / `from.options[].name` and search again with the chosen `value`. Save with `POST /cloud/api/journeys/` and body `{"name": ..., "selection": option.selection}` plus the `X-CSRFToken` header. Show `status` as: `no_relevant_disruption` green, `advisory` amber ("line-level, may not affect your section"), `disrupted` red with `reason` and `matched_stops`, `unknown` grey ("could not verify"). Never show `unknown` as good service.
 * **Cloud database (Kiran):** run `python manage.py migrate` against Cloud SQL (migrations `0001`, `0002`). Role privileges are listed under *Database notes* above. A read-only role with SELECT is enough to demonstrate listing and retrieving journeys.
-* **Deployment, HTTPS and scaling (Jakob, later):** every instance needs the same `DJANGO_SECRET_KEY`; `TFL_APP_KEY` is optional; instances need outbound HTTPS to `api.tfl.gov.uk`. Load-test `/cloud/api/health/` (database only; it returns the serving `instance` hostname as load-balancing evidence) or an authenticated `GET /cloud/api/journeys/`. Do not load-test `journey-options` or `status`, which call TfL. `DEBUG` and `ALLOWED_HOSTS` still need production values.
+* **Deployment, HTTPS and scaling (Jakob, later):** every instance needs the same `DJANGO_SECRET_KEY`; `TFL_APP_KEY` is optional; instances need outbound HTTPS to `api.tfl.gov.uk`. Load-test `/cloud/api/health/` (database only; it returns the serving `instance` hostname as load-balancing evidence) or an authenticated `GET /cloud/api/journeys/`. Do not load-test `journey-options` or `status`, which call TfL. Production settings now come from environment variables (see the table above); the `Dockerfile` builds a gunicorn image with static files served by WhiteNoise, and Kubernetes probes use `/healthz`.
 * **Periodic monitoring and alerts:** done, see *Monitoring and alerts* below.
 
 ### Monitoring and alerts
@@ -306,6 +311,89 @@ Saved journeys can be checked again and again. Each new disruption on a journey 
 * Code: `monitoring.py` (`check_journey_and_alert()`), `management/commands/check_journeys.py`, the `Alert` model in `models.py`, and tests in `tests/test_alerts.py`.
 
 The old unused `user` model that stored plain-text passwords has been removed (migration `0003`). Accounts use Django's built-in `User`, which stores hashed passwords.
+
+
+## Cloud deployment: GKE, Cloud SQL, HTTPS (Jakob)
+
+Live at **https://136-68-44-8.sslip.io/** (project `cloud-project-514312`, region `europe-west2` London).
+
+```
+browser --HTTPS--> Google global load balancer (static IP 136.68.44.8, Google-managed certificate)
+                        |  container-native load balancing: straight to pod IPs
+                        v
+        GKE Autopilot cluster "disruptionpal", namespace "disruptionpal"
+          web pods (2-6, HorizontalPodAutoscaler on CPU), each:
+             gunicorn + Django  --127.0.0.1:5432-->  Cloud SQL Auth Proxy sidecar
+          CronJob check-journeys (every 10 min)          |  IAM-authorised, encrypted
+                                                         v
+                               Cloud SQL PostgreSQL 17 "disruptionpal-db"
+```
+
+| Piece | Where | Notes |
+|---|---|---|
+| Image | `Dockerfile` → Artifact Registry `europe-west2-docker.pkg.dev/cloud-project-514312/disruptionpal/web` | Built by Cloud Build (no local Docker needed). gunicorn, non-root user, static files via WhiteNoise. |
+| Web app | `deploy/k8s/app/deployment.yaml` | Probes use `/healthz` (answered before the host check, see `src/Project/health.py`). |
+| Scaling | `deploy/k8s/app/hpa.yaml` | 2 to 6 pods, target 60% CPU. |
+| Load balancer | `ingress.yaml`, `service.yaml`, `backendconfig.yaml` | Global external Application Load Balancer on the reserved IP `disruptionpal-ip`. |
+| HTTPS | `managedcertificate.yaml`, `frontendconfig.yaml` | Google-managed certificate for `136-68-44-8.sslip.io` (sslip.io maps that name to the IP). |
+| Database access | `serviceaccount.yaml` | Workload Identity: pods act as `disruptionpal-sql@…`, which only has `roles/cloudsql.client`. No key files. |
+| Migrations | `deploy/k8s/migrate/job-migrate.yaml` | Run as the `migrator` role before each rollout. |
+| Monitoring | `cronjob-check-journeys.yaml` | `python manage.py check_journeys` every 10 minutes. |
+
+### Database roles (role-based access policy)
+
+Defined in `deploy/db/roles.sql`, created by `deploy/db/setup_roles.py`. The roles are created with SQL rather than `gcloud sql users create`, because Cloud SQL makes gcloud-created users members of `cloudsqlsuperuser`.
+
+| Role | Used by | Privileges |
+|---|---|---|
+| `postgres` | admins only, for setup | Cloud SQL admin (`cloudsqlsuperuser`). Not used by the app. |
+| `migrator` | migrate Job | Owns the database and all tables; the only role that can run DDL. |
+| `app_rw` | web pods, CronJob | `SELECT, INSERT, UPDATE, DELETE` on tables; no DDL, no `TRUNCATE`. |
+| `app_readonly` | inspection / demo | `SELECT` only. |
+
+`PUBLIC` has no access to the database and cannot create objects in the `public` schema. Default privileges give `app_rw`/`app_readonly` access to tables that future migrations create.
+
+### Deploying a new version
+
+```bash
+deploy/deploy.sh          # Cloud Build -> migrate Job -> rolling update
+```
+
+Needs `gcloud` logged in with access to the project and `gcloud components install kubectl gke-gcloud-auth-plugin`.
+
+### One-time setup (already done, for reference)
+
+```bash
+P=cloud-project-514312; R=europe-west2
+gcloud services enable container.googleapis.com sqladmin.googleapis.com artifactregistry.googleapis.com cloudbuild.googleapis.com compute.googleapis.com
+gcloud sql instances create disruptionpal-db --database-version=POSTGRES_17 --edition=ENTERPRISE --tier=db-f1-micro \
+  --region=$R --storage-size=10 --ssl-mode=ENCRYPTED_ONLY --root-password=...
+gcloud container clusters create-auto disruptionpal --region $R
+gcloud artifacts repositories create disruptionpal --repository-format=docker --location=$R
+gcloud compute addresses create disruptionpal-ip --global
+gcloud iam service-accounts create disruptionpal-sql
+gcloud projects add-iam-policy-binding $P --member=serviceAccount:disruptionpal-sql@$P.iam.gserviceaccount.com --role=roles/cloudsql.client
+gcloud iam service-accounts add-iam-policy-binding disruptionpal-sql@$P.iam.gserviceaccount.com \
+  --role=roles/iam.workloadIdentityUser --member="serviceAccount:$P.svc.id.goog[disruptionpal/disruptionpal]"
+# Database and roles, through a local Cloud SQL Auth Proxy:
+cloud-sql-proxy --gcloud-auth --port 5433 $P:$R:disruptionpal-db &
+python deploy/db/setup_roles.py --port 5433     # needs the four *_PASSWORD env vars
+# Kubernetes secrets (never committed):
+kubectl create namespace disruptionpal
+kubectl -n disruptionpal create secret generic disruptionpal-app --from-literal=DJANGO_SECRET_KEY=... --from-literal=DB_PASSWORD=<app_rw password>
+kubectl -n disruptionpal create secret generic disruptionpal-migrator --from-literal=DB_PASSWORD=<migrator password>
+```
+
+### Costs and teardown
+
+Roughly $2-3 per day while everything runs (pods, load balancer, Cloud SQL; the cluster fee is covered by GKE's free tier for one cluster). After the video:
+
+```bash
+kubectl -n disruptionpal delete ingress web                             # removes the load balancer cleanly
+gcloud container clusters delete disruptionpal --region europe-west2
+gcloud compute addresses delete disruptionpal-ip --global
+gcloud sql instances delete disruptionpal-db                            # deletes all data
+```
 
 
 # Cloud Mini-Project Checklist (40 Points)

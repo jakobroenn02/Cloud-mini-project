@@ -1,0 +1,13 @@
+# Load balancer health check: /healthz is answered before Django's host check,
+# so probes addressed to pod IPs get 200 (see src/Project/health.py).
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: web
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8000
+    checkIntervalSec: 10
+  timeoutSec: 30
