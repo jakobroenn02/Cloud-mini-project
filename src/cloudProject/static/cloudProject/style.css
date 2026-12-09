@@ -263,3 +263,11 @@ input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px
 .badge-red   { background: #c62828; }
 .badge-grey  { background: #6b6b6b; }
 .status-reason { font-size: .85rem; margin-top: .4rem; }
+
+/*   Alerts */
+.panel-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: .75rem; }
+.panel-head h2 { margin: 0; }
+.alert { display: flex; flex-direction: column; align-items: flex-start; gap: .2rem;
+         padding: .8rem 1rem; border-left: 4px solid #c62828; }
+.alert-amber { border-left-color: #b86e00; }
+.alert-title { font-weight: 600; }
