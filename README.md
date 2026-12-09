@@ -332,7 +332,7 @@ browser --HTTPS--> Google global load balancer (static IP 136.68.44.8, Google-ma
 | Piece | Where | Notes |
 |---|---|---|
 | Image | `Dockerfile` → Artifact Registry `europe-west2-docker.pkg.dev/cloud-project-514312/disruptionpal/web` | Built by Cloud Build (no local Docker needed). gunicorn, non-root user, static files via WhiteNoise. |
-| Web app | `deploy/k8s/app/deployment.yaml` | Probes use `/healthz` (answered before the host check, see `src/Project/health.py`). |
+| Web app | `deploy/k8s/app/deployment.yaml` | Probes use `/healthz` (answered before the host check, see `src/Project/health.py`), with timeouts sized from the load test. A 15 s `preStop` wait lets a stopping pod finish serving while the load balancer detaches it. |
 | Scaling | `deploy/k8s/app/hpa.yaml` | 2 to 6 pods, target 60% CPU. |
 | Load balancer | `ingress.yaml`, `service.yaml`, `backendconfig.yaml` | Global external Application Load Balancer on the reserved IP `disruptionpal-ip`. |
 | HTTPS | `managedcertificate.yaml`, `frontendconfig.yaml` | Google-managed certificate for `136-68-44-8.sslip.io` (sslip.io maps that name to the IP). |
@@ -361,6 +361,37 @@ deploy/deploy.sh          # Cloud Build -> migrate Job -> rolling update
 
 Needs `gcloud` logged in with access to the project and `gcloud components install kubectl gke-gcloud-auth-plugin`.
 
+### Load test: autoscaling in action
+
+`deploy/loadtest.py` (Python standard library only) sends requests through the public load balancer. Every 10 seconds it prints the request rate, latency, errors and which pods answered. By default it requests the login page, which Django renders without calling TfL or the database, so the load lands on the web pods.
+
+```bash
+# Terminal 1 and 2: watch the autoscaler and the pods
+kubectl -n disruptionpal get hpa web --watch
+kubectl -n disruptionpal get pods -l app=disruptionpal-web --watch
+# Terminal 3: 8 minutes of load from 32 parallel connections
+python3 deploy/loadtest.py https://136-68-44-8.sslip.io --duration 480 --concurrency 32
+```
+
+Result on 9 Dec 2026 (from a laptop in London):
+
+| Time | What happened |
+|---|---|
+| 0 s | 2 pods (the minimum), CPU at 1% of the request |
+| 15 s | CPU at 176% of the request, so the HPA scales to 4 pods |
+| 30 s | HPA scales to 6 pods (the maximum) |
+| 50 s | All 6 pods are healthy in the load balancer and serving requests |
+| 8 min | Load stops. 117,137 requests, **0 errors**, about 250 requests/s, median 80 ms, 95th percentile 400 ms |
+| 13½ min | HPA scales back to 2 pods, 5½ minutes after the load stopped (its scale-down window is 5 minutes) |
+
+While the first 2 pods were saturated and the new ones were starting (15 to 40 s), the 95th percentile rose to 4.5 s. If Autopilot has to add a node first, new pods take 2 to 3 minutes instead of 50 s to start serving.
+
+The first run found three problems, now fixed:
+
+* **Database connections.** `db-f1-micro` allows 25 connections, and each pod can hold 8 (2 gunicorn workers × 4 threads, kept open between requests). At 6 pods, requests that use the database would fail. The instance's `max_connections` flag is now 64.
+* **Probes restarting healthy pods.** With Kubernetes' default 1 s timeout, a new pod that received traffic while it was still warming up failed its liveness probe and was restarted. A startup probe now covers boot. Readiness and liveness probes have 3 s and 5 s timeouts, and liveness restarts a pod only after a minute without answers.
+* **502 errors when a pod is removed.** Autopilot preempted a pod during the scale-up. The load balancer kept sending it requests for about 12 s after gunicorn had closed. A 15 s `preStop` wait now keeps a stopping pod serving until it is detached. The first run had 6 errors in 98,705 requests. The second run had none.
+
 ### One-time setup (already done, for reference)
 
 ```bash
@@ -368,6 +399,8 @@ P=cloud-project-514312; R=europe-west2
 gcloud services enable container.googleapis.com sqladmin.googleapis.com artifactregistry.googleapis.com cloudbuild.googleapis.com compute.googleapis.com
 gcloud sql instances create disruptionpal-db --database-version=POSTGRES_17 --edition=ENTERPRISE --tier=db-f1-micro \
   --region=$R --storage-size=10 --ssl-mode=ENCRYPTED_ONLY --root-password=...
+# db-f1-micro allows 25 connections; 6 pods x 8 gunicorn threads need ~50 (restarts the instance):
+gcloud sql instances patch disruptionpal-db --database-flags=max_connections=64
 gcloud container clusters create-auto disruptionpal --region $R
 gcloud artifacts repositories create disruptionpal --repository-format=docker --location=$R
 gcloud compute addresses create disruptionpal-ip --global
@@ -400,34 +433,34 @@ gcloud sql instances delete disruptionpal-db                            # delete
 
 ## 1. Core Requirements (18 Points)
 
-- [ ] **REST API (6 points)**
-  - [ ] Implement a dynamically generated REST API.
-  - [ ] Support CRUD operations.
-  - [ ] Follow REST standards (e.g., HTTP response codes).
+- [x] **REST API (6 points)**
+  - [x] Implement a dynamically generated REST API. JSON under `/cloud/api/`, built from the database and live TfL data ([Endpoints](#endpoints)).
+  - [x] Support CRUD operations. Journeys: `POST`, `GET`, `PATCH`, `DELETE` on `/cloud/api/journeys/`.
+  - [x] Follow REST standards (e.g., HTTP response codes). 200 OK, 201 Created, 204 No Content, 300 for an ambiguous location, 400/401/403/404/405 for client errors, and 502/503/504 when TfL fails. All covered by tests ([Tests and checks](#tests-and-checks)).
 
-- [ ] **External REST Service (6 points)**
-  - [ ] Integrate an external REST API to complement application functionality.
+- [x] **External REST Service (6 points)**
+  - [x] Integrate an external REST API to complement application functionality. The TfL Unified API: Journey Planner for route options, line status for disruptions ([Disruption matching rules](#disruption-matching-rules)).
 
-- [ ] **Cloud Database (5 points)**
-  - [ ] Use an external cloud database for persistent data storage.
+- [x] **Cloud Database (5 points)**
+  - [x] Use an external cloud database for persistent data storage. Cloud SQL for PostgreSQL 17, reached through the Cloud SQL Auth Proxy ([Cloud deployment](#cloud-deployment-gke-cloud-sql-https-jakob)).
 
-- [ ] **Documentation (1 point)**
-  - [ ] Document the application code.
-  - [ ] Provide documentation in `README.md`.
+- [x] **Documentation (1 point)**
+  - [x] Document the application code. Docstrings in the API, TfL, journey, disruption and monitoring modules, plus comments in `deploy/`.
+  - [x] Provide documentation in `README.md`. This file.
 
 ## 2. Additional Requirements (22 Points)
 
 ### Task 1: Load Balancing / Scaling (10 Points)
 
-- [ ] Implement load balancing or scaling (e.g., Kubernetes/GKE).
-- [ ] Demonstrate its practical effects in the video presentation.
+- [x] Implement load balancing or scaling (e.g., Kubernetes/GKE). A Google global load balancer in front of 2 to 6 GKE pods, with a CPU HorizontalPodAutoscaler. Load-tested from 2 to 6 pods with 0 errors ([Load test](#load-test-autoscaling-in-action)).
+- [ ] Demonstrate its practical effects in the video presentation. Use the load test commands.
 
 ### Task 2: Security (12 Points)
 
-- [ ] Serve the application over HTTPS. (3 points)
-- [ ] Implement hash-based authentication. (3 points)
-- [ ] Implement user accounts and access management. (3 points)
-- [ ] Secure the database using role-based policies. (3 points)
+- [x] Serve the application over HTTPS. (3 points) Google-managed certificate, HTTP redirects to HTTPS, HSTS, secure cookies.
+- [x] Implement hash-based authentication. (3 points) Django's PBKDF2 password hashes; no plain-text passwords are stored ([Authentication](#authentication-ownership-and-csrf)).
+- [x] Implement user accounts and access management. (3 points) Sign-up and login. Every journey and alert is filtered by owner, so another user's id answers 404.
+- [x] Secure the database using role-based policies. (3 points) Separate `migrator`, `app_rw` and `app_readonly` roles, with no access for `PUBLIC` ([Database roles](#database-roles-role-based-access-policy)).
 
 ## 3. Submission Requirements
 
